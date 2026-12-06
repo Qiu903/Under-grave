@@ -1,0 +1,424 @@
+extends Node2D
+## 只负责「画」当前房间：地板、墙、门、障碍、宝箱、商店台、祭坛、传送门。
+## 碰撞体由 game.gd 生成，这里一律不碰物理。
+## 贴图全部来自 GameArt；任何一张缺失都会退回几何绘制。
+
+var game = null
+var t := 0.0
+var font: Font
+var motes: Array = []
+
+
+func _ready() -> void:
+    var f := SystemFont.new()
+    f.font_names = PackedStringArray(["Microsoft YaHei", "SimHei", "Noto Sans CJK SC"])
+    font = f
+    texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+    texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+    var rng := RandomNumberGenerator.new()
+    rng.randomize()
+    for i in 30:
+        motes.append({
+            "pos": Vector2(rng.randf_range(70.0, 1210.0), rng.randf_range(100.0, 594.0)),
+            "vel": Vector2(rng.randf_range(-8.0, 8.0), rng.randf_range(-14.0, -3.0)),
+            "size": rng.randf_range(1.0, 2.6),
+            "phase": rng.randf() * TAU,
+        })
+
+
+func _process(delta: float) -> void:
+    t += delta
+    for m in motes:
+        m["pos"] += m["vel"] * delta
+        var p: Vector2 = m["pos"]
+        if p.y < 96.0:
+            p.y = 600.0
+        if p.x < 64.0:
+            p.x = 1216.0
+        elif p.x > 1216.0:
+            p.x = 64.0
+        m["pos"] = p
+    queue_redraw()
+
+
+func _draw() -> void:
+    if game == null or game.dungeon == null:
+        return
+    var r: Rect2 = GameConfig.ROOM_RECT
+    var data: Dictionary = game.dungeon.rooms[game.current_cell]
+
+    draw_rect(Rect2(0, 0, GameConfig.VIEW_W, GameConfig.VIEW_H), GameConfig.C_BG)
+    _draw_floor(r, str(data["type"]))
+    _draw_obstacles(data)
+    _draw_walls(r, data)
+    if str(data["type"]) == "start":
+        _draw_entrance(r)
+    _draw_items(data)
+    _draw_portal(r, data)
+    _draw_motes()
+
+
+## 每层的底色偏一点：一层冷灰、二层青苔、三层紫、深层暗红
+func _floor_tint(type: String) -> Color:
+    var tint: Color = GameConfig.ROOM_TINT.get(type, GameConfig.C_FLOOR)
+    var accent := Color(0.0, 0.0, 0.0)
+    var f: int = int(game.floor_index)
+    if f == 2:
+        accent = Color(0.02, 0.10, 0.07)
+    elif f == 3:
+        accent = Color(0.10, 0.03, 0.10)
+    elif f >= 4:
+        accent = Color(0.12, 0.02, 0.03)
+    return tint.lerp(tint + accent, 0.55)
+
+
+func _draw_floor(r: Rect2, type: String) -> void:
+    var tint := _floor_tint(type)
+    if not GameArt.tile(self, "tile_floor", r, Color(tint.r * 1.30, tint.g * 1.30, tint.b * 1.30)):
+        draw_rect(r, tint)
+        var step := 64.0
+        var alt := tint.lightened(0.05)
+        for cy in int(ceil(r.size.y / step)):
+            for cx in int(ceil(r.size.x / step)):
+                if (cx + cy) % 2 == 0:
+                    draw_rect(Rect2(r.position.x + cx * step, r.position.y + cy * step,
+                            minf(step, r.end.x - (r.position.x + cx * step)),
+                            minf(step, r.end.y - (r.position.y + cy * step))), alt)
+
+    # 大块明暗斑：打散 64px 平铺的重复感（按房间种子固定，不会闪）
+    var rng := RandomNumberGenerator.new()
+    rng.seed = hash(game.current_cell) * 7919 + int(game.floor_index)
+    for i in 9:
+        var p := Vector2(
+            rng.randf_range(r.position.x + 20.0, r.end.x - 20.0),
+            rng.randf_range(r.position.y + 20.0, r.end.y - 20.0))
+        var rad := rng.randf_range(50.0, 130.0)
+        var a := rng.randf_range(0.018, 0.040)
+        if rng.randf() < 0.55:
+            draw_circle(p, rad, Color(0.0, 0.0, 0.0, a))
+        else:
+            draw_circle(p, rad, Color(1.0, 1.0, 1.0, a * 0.6))
+    for i in 14:
+        var p2 := Vector2(
+            rng.randf_range(r.position.x + 8.0, r.end.x - 8.0),
+            rng.randf_range(r.position.y + 8.0, r.end.y - 8.0))
+        draw_rect(Rect2(p2, Vector2(rng.randf_range(1.0, 3.0), 1.0)),
+                Color(0.0, 0.0, 0.0, rng.randf_range(0.10, 0.22)))
+
+    # 墙脚的阴影：让地板和墙之间有厚度，而不是贴在一起
+    var depth := 26.0
+    for i in 6:
+        var k := float(i) / 6.0
+        var c := Color(0, 0, 0, 0.16 * (1.0 - k))
+        draw_rect(Rect2(r.position.x, r.position.y + k * depth / 6.0, r.size.x, depth / 6.0 + 1.0), c)
+        draw_rect(Rect2(r.position.x, r.end.y - (k + 1.0) * depth / 6.0, r.size.x, depth / 6.0 + 1.0), c)
+        draw_rect(Rect2(r.position.x + k * depth / 6.0, r.position.y, depth / 6.0 + 1.0, r.size.y), c)
+        draw_rect(Rect2(r.end.x - (k + 1.0) * depth / 6.0, r.position.y, depth / 6.0 + 1.0, r.size.y), c)
+
+    # 首领房加一圈红色压迫感
+    if type == "boss":
+        var pulse: float = 0.06 + 0.03 * sin(t * 2.0)
+        draw_rect(r.grow(-6.0), Color(1.0, 0.25, 0.30, pulse), false, 6.0)
+
+
+## 起始房的入口：三级台阶 + 石门框，让“从门口走进来”在视觉上成立
+func _draw_entrance(r: Rect2) -> void:
+    var cx: float = r.get_center().x
+    var by: float = r.end.y - 6.0
+    var stone := Color(0.27, 0.29, 0.36)
+    var stone_hi := Color(0.44, 0.47, 0.56)
+
+    # 由内向外下行的三级台阶
+    for i in 3:
+        var w: float = 124.0 - float(i) * 16.0
+        var y: float = by - float(i) * 9.0
+        draw_rect(Rect2(cx - w * 0.5, y - 9.0, w, 9.0), stone.darkened(float(i) * 0.07))
+        draw_rect(Rect2(cx - w * 0.5, y - 9.0, w, 2.0), stone_hi)
+        draw_rect(Rect2(cx - w * 0.5, y - 9.0, 2.0, 9.0), Color(0.16, 0.17, 0.22))
+        draw_rect(Rect2(cx + w * 0.5 - 2.0, y - 9.0, 2.0, 9.0), Color(0.16, 0.17, 0.22))
+
+    # 门柱与拱顶
+    var post := Color(0.19, 0.21, 0.27)
+    draw_rect(Rect2(cx - 78.0, by - 88.0, 10.0, 88.0), post)
+    draw_rect(Rect2(cx + 68.0, by - 88.0, 10.0, 88.0), post)
+    draw_rect(Rect2(cx - 78.0, by - 88.0, 10.0, 3.0), stone_hi)
+    draw_rect(Rect2(cx + 68.0, by - 88.0, 10.0, 3.0), stone_hi)
+    draw_arc(Vector2(cx, by - 88.0), 78.0, PI, TAU, 28, post, 10.0, true)
+    draw_arc(Vector2(cx, by - 88.0), 78.0, PI, TAU, 28, Color(0.36, 0.39, 0.48, 0.55), 2.0, true)
+
+    # 门洞：内暗、底部有一层冷光
+    draw_rect(Rect2(cx - 68.0, by - 84.0, 136.0, 84.0), Color(0.03, 0.04, 0.07, 0.88))
+    for i in 8:
+        var k := float(i) / 8.0
+        draw_rect(Rect2(cx - 66.0, by - 20.0 - k * 26.0, 132.0, 2.0),
+                Color(0.42, 0.62, 0.82, 0.05 * (1.0 - k)))
+    var breathe: float = 0.10 + 0.05 * sin(t * 2.0)
+    draw_rect(Rect2(cx - 48.0, by - 6.0, 96.0, 5.0), Color(0.42, 0.68, 0.92, breathe))
+
+
+func _draw_obstacles(data: Dictionary) -> void:
+    for ob in data["obstacles"]:
+        var rect: Rect2 = ob
+        if GameArt.tile(self, "tile_stone", rect):
+            draw_rect(Rect2(rect.position, Vector2(rect.size.x, 4.0)), Color(0.52, 0.56, 0.68, 0.55))
+            draw_rect(rect, Color(0, 0, 0, 0.55), false, 2.0)
+        else:
+            draw_rect(rect, GameConfig.C_OBSTACLE)
+            draw_rect(Rect2(rect.position, Vector2(rect.size.x, 3.0)), GameConfig.C_OBSTACLE_HI)
+            draw_rect(rect, Color(0, 0, 0, 0.35), false, 2.0)
+
+
+func _draw_walls(r: Rect2, data: Dictionary) -> void:
+    var th: float = GameConfig.WALL_THICKNESS
+    var half_gap: float = GameConfig.DOOR_GAP * 0.5
+    var c: Vector2 = r.get_center()
+    var cell: Vector2i = game.current_cell
+    var cleared: bool = data["cleared"]
+
+    if game.dungeon.rooms.has(cell + Vector2i.UP):
+        _wall_seg(Rect2(r.position.x - th, r.position.y - th, (c.x - half_gap) - (r.position.x - th), th), Vector2.DOWN)
+        _wall_seg(Rect2(c.x + half_gap, r.position.y - th, (r.end.x + th) - (c.x + half_gap), th), Vector2.DOWN)
+        _door(Rect2(c.x - half_gap, r.position.y - th, GameConfig.DOOR_GAP, th), cleared)
+    else:
+        _wall_seg(Rect2(r.position.x - th, r.position.y - th, r.size.x + th * 2.0, th), Vector2.DOWN)
+
+    if game.dungeon.rooms.has(cell + Vector2i.DOWN):
+        _wall_seg(Rect2(r.position.x - th, r.end.y, (c.x - half_gap) - (r.position.x - th), th), Vector2.UP)
+        _wall_seg(Rect2(c.x + half_gap, r.end.y, (r.end.x + th) - (c.x + half_gap), th), Vector2.UP)
+        _door(Rect2(c.x - half_gap, r.end.y, GameConfig.DOOR_GAP, th), cleared)
+    else:
+        _wall_seg(Rect2(r.position.x - th, r.end.y, r.size.x + th * 2.0, th), Vector2.UP)
+
+    if game.dungeon.rooms.has(cell + Vector2i.LEFT):
+        _wall_seg(Rect2(r.position.x - th, r.position.y - th, th, (c.y - half_gap) - (r.position.y - th)), Vector2.RIGHT)
+        _wall_seg(Rect2(r.position.x - th, c.y + half_gap, th, (r.end.y + th) - (c.y + half_gap)), Vector2.RIGHT)
+        _door(Rect2(r.position.x - th, c.y - half_gap, th, GameConfig.DOOR_GAP), cleared)
+    else:
+        _wall_seg(Rect2(r.position.x - th, r.position.y - th, th, r.size.y + th * 2.0), Vector2.RIGHT)
+
+    if game.dungeon.rooms.has(cell + Vector2i.RIGHT):
+        _wall_seg(Rect2(r.end.x, r.position.y - th, th, (c.y - half_gap) - (r.position.y - th)), Vector2.LEFT)
+        _wall_seg(Rect2(r.end.x, c.y + half_gap, th, (r.end.y + th) - (c.y + half_gap)), Vector2.LEFT)
+        _door(Rect2(r.end.x, c.y - half_gap, th, GameConfig.DOOR_GAP), cleared)
+    else:
+        _wall_seg(Rect2(r.end.x, r.position.y - th, th, r.size.y + th * 2.0), Vector2.LEFT)
+
+
+func _wall_seg(rect: Rect2, inward: Vector2) -> void:
+    if rect.size.x <= 0.5 or rect.size.y <= 0.5:
+        return
+    if not GameArt.tile(self, "tile_wall", rect):
+        draw_rect(rect, GameConfig.C_WALL)
+    else:
+        draw_rect(rect, Color(0.0, 0.0, 0.0, 0.35), false, 2.0)
+
+    var hl := 3.0
+    if absf(inward.y) > 0.5:
+        var y := rect.position.y
+        if inward.y > 0.0:
+            y = rect.position.y + rect.size.y - hl
+        draw_rect(Rect2(rect.position.x, y, rect.size.x, hl), GameConfig.C_WALL_HI)
+    else:
+        var x := rect.position.x
+        if inward.x > 0.0:
+            x = rect.position.x + rect.size.x - hl
+        draw_rect(Rect2(x, rect.position.y, hl, rect.size.y), GameConfig.C_WALL_HI)
+
+
+func _door(rect: Rect2, cleared: bool) -> void:
+    var col: Color = GameConfig.C_DOOR_OPEN if cleared else GameConfig.C_DOOR_LOCK
+    # 门洞底色 + 两侧金属门柱
+    draw_rect(rect, Color(0.05, 0.06, 0.09, 0.92))
+    var post := 6.0
+    if rect.size.x > rect.size.y:
+        draw_rect(Rect2(rect.position.x, rect.position.y, post, rect.size.y), Color(0.30, 0.33, 0.42))
+        draw_rect(Rect2(rect.end.x - post, rect.position.y, post, rect.size.y), Color(0.30, 0.33, 0.42))
+    else:
+        draw_rect(Rect2(rect.position.x, rect.position.y, rect.size.x, post), Color(0.30, 0.33, 0.42))
+        draw_rect(Rect2(rect.position.x, rect.end.y - post, rect.size.x, post), Color(0.30, 0.33, 0.42))
+
+    var glow := col
+    glow.a = 0.34 + 0.24 * sin(t * 3.0)
+    if rect.size.x > rect.size.y:
+        draw_rect(Rect2(rect.position.x + 6.0, rect.position.y + 2.0, rect.size.x - 12.0, 3.0), glow)
+        draw_rect(Rect2(rect.position.x + 6.0, rect.end.y - 5.0, rect.size.x - 12.0, 3.0), glow)
+        draw_rect(Rect2(rect.position.x + 12.0, rect.position.y + 8.0, rect.size.x - 24.0, 2.0),
+                Color(col.r, col.g, col.b, 0.14))
+    else:
+        draw_rect(Rect2(rect.position.x + 2.0, rect.position.y + 6.0, 3.0, rect.size.y - 12.0), glow)
+        draw_rect(Rect2(rect.end.x - 5.0, rect.position.y + 6.0, 3.0, rect.size.y - 12.0), glow)
+        draw_rect(Rect2(rect.position.x + 8.0, rect.position.y + 12.0, 2.0, rect.size.y - 24.0),
+                Color(col.r, col.g, col.b, 0.14))
+
+
+func _draw_items(data: Dictionary) -> void:
+    # 祭坛本体：石台 + 金色符文环，两个货位浮在它两侧
+    if str(data["type"]) == "altar":
+        var c: Vector2 = GameConfig.ROOM_RECT.get_center()
+        var pulse: float = 0.5 + 0.5 * sin(t * 1.8)
+        draw_circle(c, 104.0, Color(1.0, 0.55, 0.42, 0.05 + 0.04 * pulse))
+        # 地上一圈缓慢转动的符文环
+        var ra := t * 0.25
+        draw_arc(c, 76.0, ra, ra + TAU, 64, Color(1.0, 0.74, 0.38, 0.22 + 0.10 * pulse), 2.0, true)
+        for i in 12:
+            var a2: float = ra + TAU * float(i) / 12.0
+            var p1 := c + Vector2(cos(a2), sin(a2)) * 70.0
+            var p2 := c + Vector2(cos(a2), sin(a2)) * 80.0
+            draw_line(p1, p2, Color(1.0, 0.78, 0.42, 0.16 + 0.10 * pulse), 2.0, true)
+        if not GameArt.blit_rect(self, "altar", c + Vector2(0, 10), Vector2(112, 122)):
+            draw_rect(Rect2(c.x - 42, c.y - 20, 84, 48), Color(0.22, 0.20, 0.26))
+            draw_rect(Rect2(c.x - 42, c.y - 20, 84, 5), Color(0.45, 0.40, 0.42))
+
+    for item in data["items"]:
+        if item.get("taken", false):
+            continue
+        var pos: Vector2 = item["pos"]
+        var kind := str(item["kind"])
+
+        if kind == "chest":
+            _draw_chest(pos)
+        elif kind == "altar_blood" or kind == "altar_gold":
+            _draw_altar_offer(pos, kind)
+        else:
+            _draw_shop_slot(pos, item)
+
+
+func _draw_chest(pos: Vector2) -> void:
+    var bob: float = sin(t * 2.2) * 3.0
+    var p := pos + Vector2(0, bob)
+    draw_circle(p, 42.0, Color(1.0, 0.82, 0.32, 0.10))
+    if not GameArt.blit_rect(self, "chest", p, Vector2(64, 56)):
+        draw_rect(Rect2(p.x - 26, p.y - 18, 52, 36), Color(0.55, 0.38, 0.16))
+        draw_rect(Rect2(p.x - 26, p.y - 18, 52, 12), Color(0.75, 0.55, 0.24))
+        draw_rect(Rect2(p.x - 6, p.y - 6, 12, 14), Color(1.0, 0.85, 0.35))
+    if font != null:
+        draw_string(font, p + Vector2(-60, -36), "宝箱", HORIZONTAL_ALIGNMENT_CENTER, 120, 16,
+                Color(1.0, 0.90, 0.55))
+
+
+func _draw_altar_offer(pos: Vector2, kind: String) -> void:
+    var is_blood := kind == "altar_blood"
+    var ic := Color(1.0, 0.36, 0.42) if is_blood else Color(1.0, 0.84, 0.36)
+    var bob: float = sin(t * 2.6 + (0.0 if is_blood else 1.7)) * 3.0
+    var ip := pos + Vector2(0, -6 + bob)
+
+    draw_circle(ip, 26.0, Color(ic.r, ic.g, ic.b, 0.13))
+    var pts := PackedVector2Array([
+        ip + Vector2(0.0, -16.0), ip + Vector2(16.0, 0.0),
+        ip + Vector2(0.0, 16.0), ip + Vector2(-16.0, 0.0),
+    ])
+    # 菱形徽记
+    draw_colored_polygon(pts, ic)
+    draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]]),
+            Color(1, 1, 1, 0.80), 2.0, true)
+
+    if is_blood:
+        # 一滴血
+        draw_circle(ip + Vector2(0, 2), 4.6, Color(0.20, 0.03, 0.06, 0.92))
+        draw_colored_polygon(PackedVector2Array([ip + Vector2(-3.6, 0.0), ip + Vector2(0, -7.5),
+                ip + Vector2(3.6, 0.0)]), Color(0.20, 0.03, 0.06, 0.92))
+    else:
+        # 一颗星
+        var sp := PackedVector2Array()
+        for i in 10:
+            var a := -PI * 0.5 + TAU * float(i) / 10.0
+            var rr := 7.0 if i % 2 == 0 else 3.0
+            sp.append(ip + Vector2(cos(a), sin(a)) * rr)
+        draw_colored_polygon(sp, Color(0.30, 0.20, 0.04, 0.92))
+
+    if font != null:
+        var title := "血祭" if is_blood else "祭坛馈赠"
+        draw_string(font, Vector2(pos.x - 80, pos.y + 52), title,
+                HORIZONTAL_ALIGNMENT_CENTER, 160, 16, Color(0.94, 0.92, 1.0))
+        var sub := "生命上限 -25%　伤害 +18%" if is_blood else "75 金币　随机强化"
+        var can: bool = is_blood or game.gold >= 75
+        var sc := Color(0.80, 0.72, 0.74) if can else Color(0.62, 0.40, 0.42)
+        draw_string(font, Vector2(pos.x - 100, pos.y + 72), sub,
+                HORIZONTAL_ALIGNMENT_CENTER, 200, 12, sc)
+
+
+func _draw_shop_slot(pos: Vector2, item: Dictionary) -> void:
+    var ic := Color(0.5, 0.9, 1.0)
+    var label := "治疗"
+    var price := int(item.get("price", 0))
+    var kind := str(item["kind"])
+    var wid := ""
+    var can_afford: bool = game.gold >= price
+    if kind == "weapon":
+        wid = str(item.get("weapon_id", "pistol"))
+        var w: Dictionary = GameData.WEAPONS.get(wid, {})
+        ic = GameData.rarity_color(str(w.get("rarity", "common")))
+        label = str(w.get("name", "?"))
+    elif kind == "heal":
+        ic = Color(0.95, 0.35, 0.40)
+    elif kind == "reroll":
+        ic = Color(0.55, 0.85, 0.72)
+        label = "刷新货架"
+    else:
+        ic = GameConfig.C_ENERGY
+        label = "能量"
+
+    # 台座：优先用像素贴图，缺图就退回两个矩形
+    draw_circle(pos + Vector2(0, 34), 30.0, Color(0, 0, 0, 0.26))
+    if not GameArt.blit_rect(self, "pedestal", pos + Vector2(0, 28), Vector2(80, 20)):
+        draw_rect(Rect2(pos.x - 34, pos.y + 14, 68, 10), Color(0.18, 0.20, 0.26))
+        draw_rect(Rect2(pos.x - 34, pos.y + 14, 68, 3), Color(0.35, 0.38, 0.47))
+    else:
+        draw_rect(Rect2(pos.x - 40.0, pos.y + 18.0, 80.0, 2.0), Color(0.62, 0.70, 0.86, 0.55))
+
+    var bob2: float = sin(t * 2.4) * 4.0
+    var ip := pos + Vector2(0, -14 + bob2)
+    draw_circle(ip, 30.0, Color(ic.r, ic.g, ic.b, 0.12))
+
+    if kind == "weapon" and GameArt.blit_rect(self, "weapon_" + wid, ip, Vector2(58, 29)):
+        # 武器皮肤直接上台：看形状就知道是哪把枪
+        draw_arc(ip, 31.0, 0.0, TAU, 32, Color(ic.r, ic.g, ic.b, 0.55), 1.5, true)
+    else:
+        var pts := PackedVector2Array([
+            ip + Vector2(0.0, -15.0), ip + Vector2(15.0, 0.0),
+            ip + Vector2(0.0, 15.0), ip + Vector2(-15.0, 0.0),
+        ])
+        draw_colored_polygon(pts, ic)
+        draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]]),
+                Color(1, 1, 1, 0.75), 2.0, true)
+
+        if kind == "weapon":
+            draw_rect(Rect2(ip.x - 8.0, ip.y - 2.5, 13.0, 5.0), Color(0.08, 0.10, 0.14, 0.92))
+            draw_rect(Rect2(ip.x - 1.0, ip.y + 2.0, 4.0, 6.0), Color(0.08, 0.10, 0.14, 0.92))
+        elif kind == "reroll":
+            draw_arc(ip, 7.0, -PI * 0.85, PI * 0.65, 20, Color(0.08, 0.10, 0.14, 0.92), 2.6, true)
+            draw_circle(ip + Vector2(6.4, -6.2), 2.6, Color(0.08, 0.10, 0.14, 0.92))
+        else:
+            draw_rect(Rect2(ip.x - 2.5, ip.y - 7.0, 5.0, 14.0), Color(1, 1, 1, 0.92))
+            draw_rect(Rect2(ip.x - 7.0, ip.y - 2.5, 14.0, 5.0), Color(1, 1, 1, 0.92))
+
+    if font != null:
+        draw_string(font, Vector2(pos.x - 70, pos.y + 46), label,
+                HORIZONTAL_ALIGNMENT_CENTER, 140, 15, Color(0.90, 0.93, 1.0))
+        var pc := GameConfig.C_GOLD if can_afford else Color(0.75, 0.45, 0.45)
+        draw_string(font, Vector2(pos.x - 70, pos.y + 66), "%d 金币" % price,
+                HORIZONTAL_ALIGNMENT_CENTER, 140, 14, pc)
+
+
+func _draw_portal(r: Rect2, data: Dictionary) -> void:
+    if not data["cleared"] or data["type"] != "boss":
+        return
+    var c: Vector2 = r.get_center()
+    var pulse: float = 0.5 + 0.5 * sin(t * 3.0)
+    var g := GameConfig.C_PORTAL
+    g.a = 0.14 + 0.12 * pulse
+    draw_circle(c, 62.0 + pulse * 8.0, g)
+    if not GameArt.blit(self, "portal", c, 124.0, Color(1, 1, 1, 0.95), t * 0.6):
+        draw_arc(c, 44.0, 0.0, TAU, 40, GameConfig.C_PORTAL, 4.0, true)
+        draw_arc(c, 30.0, t, t + PI * 1.2, 26, Color(1, 1, 1, 0.65), 3.0, true)
+        draw_circle(c, 8.0, Color(1, 1, 1, 0.9))
+    if font != null:
+        draw_string(font, Vector2(c.x - 90, c.y + 96), "进入下一层", HORIZONTAL_ALIGNMENT_CENTER, 180, 18,
+                Color(0.75, 0.95, 1.0))
+
+
+## 环境浮尘：房间不再是一张静止的图
+func _draw_motes() -> void:
+    for m in motes:
+        var a: float = 0.10 + 0.10 * (0.5 + 0.5 * sin(t * 1.6 + float(m["phase"])))
+        draw_circle(m["pos"], float(m["size"]), Color(0.72, 0.82, 1.0, a))

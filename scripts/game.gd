@@ -1,0 +1,1300 @@
+extends Node2D
+## 主控：状态机、房间流转、刷怪、掉落、商店、强化、音效、打击感。
+
+const PLAYER_SCENE := preload("res://scenes/player.tscn")
+const ENEMY_SCENE := preload("res://scenes/enemy.tscn")
+const BOSS_SCENE := preload("res://scenes/boss.tscn")
+const BULLET_SCENE := preload("res://scenes/bullet.tscn")
+const PICKUP_SCENE := preload("res://scenes/pickup.tscn")
+const BARREL_SCENE := preload("res://scenes/barrel.tscn")
+const DUNGEON_SCRIPT := preload("res://scripts/dungeon.gd")
+
+const SFX := {
+    "shoot_pistol": preload("res://audio/shoot_pistol.wav"),
+    "shoot_heavy": preload("res://audio/shoot_heavy.wav"),
+    "shoot_laser": preload("res://audio/shoot_laser.wav"),
+    "hit": preload("res://audio/hit.wav"),
+    "explode": preload("res://audio/explode.wav"),
+    "hurt": preload("res://audio/hurt.wav"),
+    "pickup": preload("res://audio/pickup.wav"),
+    "levelup": preload("res://audio/levelup.wav"),
+    "door": preload("res://audio/door.wav"),
+    "death": preload("res://audio/death.wav"),
+    "boss": preload("res://audio/boss.wav"),
+    "ui": preload("res://audio/ui.wav"),
+    "skill": preload("res://audio/skill.wav"),
+}
+
+@onready var world: Node2D = $World
+@onready var room_view: Node2D = $World/RoomView
+@onready var room_physics: Node2D = $World/RoomPhysics
+@onready var entities: Node2D = $World/Entities
+@onready var fx: Node2D = $World/FX
+@onready var turrets: Node2D = $World/Turrets
+@onready var hud: Control = $HUD/Root
+@onready var minimap: Control = $HUD/Minimap
+
+var state := "menu"
+var player = null
+var dungeon = null
+var current_cell := Vector2i.ZERO
+var floor_index := 1
+var total_floors := 3
+var kills := 0
+var gold := 0
+var run_time := 0.0
+var hint := ""
+var hint_time := 0.0
+var fade := 0.0
+var fx_time := 0.0
+
+var enemies_left := 0
+var kills_since_upgrade := 0
+var combo := 0
+var combo_timer := 0.0
+var upgrade_options: Array = []
+var hovered_card := -1
+var hovered_char := -1
+var chosen_char: Dictionary = {}
+
+var best_floor := 0
+var best_kills := 0
+var total_runs := 0
+
+var _pending_upgrade := false
+var _exploding := false
+var _slow_until := 0
+var white_flash := 0.0
+var endless := false
+
+# ---- v4：压力与应变 ----
+var room_time := 0.0
+var enrage := 0.0
+var hurt_dir := Vector2.ZERO
+var hurt_t := 0.0
+
+# ---- v5：交互 ----
+var show_stats := false
+var interact_text := ""
+var _iact_kind := ""
+var _iact_item: Dictionary = {}
+var _iact_node = null
+var music_on := true
+var _music: AudioStreamPlayer = null
+var _music_id := ""
+var _hitstop_until := 0
+var _shake := 0.0
+var _shop_cd := 0.0
+var _sfx_i := 0
+var _players: Array = []
+var _dead_handled := false
+
+
+func _ready() -> void:
+    randomize()
+    _setup_input()
+    _setup_audio()
+    _setup_music()
+    _load_save()
+
+    fx.game = self
+    room_view.game = self
+    hud.game = self
+    minimap.game = self
+
+    state = "menu"
+    _play_music("dungeon")
+
+
+# ============================================================
+#  基础设施
+# ============================================================
+
+func _setup_audio() -> void:
+    for i in 10:
+        var p := AudioStreamPlayer.new()
+        p.volume_db = -7.0
+        add_child(p)
+        _players.append(p)
+
+
+## 两轨环境 BGM：地牢 / 首领。文件缺失时静默降级，不报错。
+func _setup_music() -> void:
+    _music = AudioStreamPlayer.new()
+    _music.volume_db = -14.0
+    _music.finished.connect(_on_music_finished)
+    add_child(_music)
+
+
+func _play_music(id: String) -> void:
+    if _music == null or id == _music_id:
+        return
+    var path := "res://audio/bgm_%s.wav" % id
+    if not ResourceLoader.exists(path):
+        return
+    var s = load(path)
+    if s == null:
+        return
+    _music_id = id
+    _music.stream = s
+    if music_on:
+        _music.play()
+
+
+func _on_music_finished() -> void:
+    if _music != null and _music.stream != null and music_on:
+        _music.play()
+
+
+func play_sfx(n: String) -> void:
+    if _players.is_empty():
+        return
+    var s = SFX.get(n)
+    if s == null:
+        return
+    var p: AudioStreamPlayer = _players[_sfx_i]
+    _sfx_i = (_sfx_i + 1) % _players.size()
+    p.stream = s
+    p.play()
+
+
+func _add_key(action: String, keys: Array) -> void:
+    if not InputMap.has_action(action):
+        InputMap.add_action(action)
+    for k in keys:
+        var ev := InputEventKey.new()
+        ev.physical_keycode = k
+        InputMap.action_add_event(action, ev)
+
+
+func _setup_input() -> void:
+    _add_key("move_left", [KEY_A, KEY_LEFT])
+    _add_key("move_right", [KEY_D, KEY_RIGHT])
+    _add_key("move_up", [KEY_W, KEY_UP])
+    _add_key("move_down", [KEY_S, KEY_DOWN])
+    _add_key("dash", [KEY_SPACE, KEY_SHIFT])
+
+
+func hint_msg(text: String, dur := 2.0) -> void:
+    hint = text
+    hint_time = maxf(hint_time, dur)
+
+
+func shake(amount: float) -> void:
+    _shake = maxf(_shake, amount)
+
+
+func hitstop(dur: float) -> void:
+    _hitstop_until = maxi(_hitstop_until, Time.get_ticks_msec() + int(dur * 1000.0))
+    Engine.time_scale = 0.08
+
+
+## 比顿帧更“爽”的一档：完美闪避后的子弹时间
+func slowmo(scale: float, dur: float) -> void:
+    _slow_until = maxi(_slow_until, Time.get_ticks_msec() + int(dur * 1000.0))
+    if _hitstop_until == 0:
+        Engine.time_scale = scale
+
+
+func perfect_dodge() -> void:
+    slowmo(0.38, 0.34)
+    play_sfx("skill")
+    shake(3.5)
+    if player != null:
+        player.add_energy(18.0)
+        fx.ring(player.global_position, Color(0.55, 0.95, 1.0), 96.0, 0.36)
+        fx.burst(player.global_position, Color(0.65, 0.95, 1.0), 12, 220.0, 2.2)
+        fx.spark(player.global_position, Color(0.70, 0.96, 1.0), 10, 260.0)
+    hint_msg("完美闪避　＋18 能量", 1.1)
+
+
+## 护盾被击碎：向四周爆一圈冲击，把贴脸的怪推开一点
+func shield_break(pos: Vector2) -> void:
+    var mult := 1.0
+    var rad := 98.0
+    if player != null:
+        mult = player.burst_mult
+        rad *= player.burst_radius_mult
+    fx.ring(pos, Color(0.55, 0.86, 1.0), rad, 0.45, 4.0)
+    fx.ring(pos, Color(0.85, 0.97, 1.0), rad * 0.62, 0.30, 2.0)
+    fx.burst(pos, Color(0.70, 0.92, 1.0), 24, 340.0, 3.2)
+    fx.spark(pos, Color(0.82, 0.96, 1.0), 16, 300.0)
+    play_sfx("explode")
+    shake(10.0)
+    hitstop(0.045)
+    for e in get_tree().get_nodes_in_group("enemy"):
+        if is_instance_valid(e) and e.position.distance_to(pos) < rad:
+            e.take_damage(30.0 * mult, (e.position - pos).normalized())
+    hint_msg("护盾破碎　·　反冲冲击", 1.2)
+
+
+## 精英「爆裂」词缀：死亡时炸一圈，敌我通吃
+func affix_blast(pos: Vector2, radius: float, edmg: float, pdmg: float) -> void:
+    if _exploding:
+        return
+    _exploding = true
+    fx.ring(pos, Color(1.0, 0.56, 0.30), radius, 0.42, 4.0)
+    fx.burst(pos, Color(1.0, 0.64, 0.30), 24, 340.0, 3.4)
+    fx.smoke(pos, 5, Color(0.48, 0.34, 0.28))
+    play_sfx("explode")
+    shake(12.0)
+    hitstop(0.04)
+    for e in get_tree().get_nodes_in_group("enemy"):
+        if is_instance_valid(e) and e.position.distance_to(pos) < radius:
+            e.take_damage(edmg, (e.position - pos).normalized())
+    if player != null and player.global_position.distance_to(pos) < radius:
+        player.take_damage(pdmg, (player.global_position - pos).normalized())
+    _exploding = false
+
+
+## 受击方向指示：告诉玩家“这一下是从哪边来的”
+func flash_hurt(from: Vector2) -> void:
+    if from == Vector2.ZERO:
+        return
+    hurt_dir = from.normalized()
+    hurt_t = 0.8
+
+
+func count_enemies() -> int:
+    return get_tree().get_nodes_in_group("enemy").size()
+
+
+# ============================================================
+#  主循环
+# ============================================================
+
+func _process(delta: float) -> void:
+    fx_time += delta
+
+    if hint_time > 0.0:
+        hint_time = maxf(0.0, hint_time - delta)
+    if combo_timer > 0.0:
+        combo_timer = maxf(0.0, combo_timer - delta)
+        if combo_timer <= 0.0:
+            combo = 0
+    # 房间里待太久 → 怪群激怒，速度最多 +50%，堵死“无限跑圈”
+    if state == "playing" and dungeon != null:
+        var cur: Dictionary = dungeon.rooms[current_cell]
+        if bool(cur["cleared"]):
+            enrage = 0.0
+        else:
+            room_time += delta
+            enrage = clampf((room_time - 22.0) / 18.0, 0.0, 1.0)
+
+    if fade > 0.0:
+        fade = maxf(0.0, fade - delta * 2.2)
+    if white_flash > 0.0:
+        white_flash = maxf(0.0, white_flash - delta * 2.4)
+    if hurt_t > 0.0:
+        hurt_t = maxf(0.0, hurt_t - delta)
+
+    var now := Time.get_ticks_msec()
+    if _hitstop_until > 0 and now >= _hitstop_until:
+        _hitstop_until = 0
+    if _slow_until > 0 and now >= _slow_until:
+        _slow_until = 0
+    if _hitstop_until > 0:
+        Engine.time_scale = 0.08
+    elif _slow_until > 0:
+        Engine.time_scale = 0.38
+    elif Engine.time_scale != 1.0:
+        Engine.time_scale = 1.0
+
+    if _shake > 0.0:
+        _shake = maxf(0.0, _shake - delta * 26.0)
+        world.position = Vector2(randf_range(-_shake, _shake), randf_range(-_shake, _shake))
+    elif world.position != Vector2.ZERO:
+        world.position = Vector2.ZERO
+
+    if state == "playing" and _pending_upgrade:
+        _pending_upgrade = false
+        _open_upgrade()
+
+
+func _physics_process(delta: float) -> void:
+    if state != "playing":
+        return
+    run_time += delta
+    _check_exit()
+    _check_items(delta)
+    _check_portal()
+
+
+## 走出已经打开的门 → 进入相邻房间
+func _check_exit() -> void:
+    if dungeon == null or player == null:
+        return
+    var data: Dictionary = dungeon.rooms[current_cell]
+    if not bool(data["cleared"]):
+        return
+
+    var r: Rect2 = GameConfig.ROOM_RECT
+    var p: Vector2 = player.global_position
+    var margin := 26.0
+    var dir := Vector2i.ZERO
+
+    if p.x < r.position.x - margin:
+        dir = Vector2i.LEFT
+    elif p.x > r.end.x + margin:
+        dir = Vector2i.RIGHT
+    elif p.y < r.position.y - margin:
+        dir = Vector2i.UP
+    elif p.y > r.end.y + margin:
+        dir = Vector2i.DOWN
+
+    if dir == Vector2i.ZERO:
+        return
+    var next: Vector2i = current_cell + dir
+    if not dungeon.rooms.has(next):
+        return
+    _enter_room(next, dir, true)
+
+
+## 交互扫描：只负责找“最近能互动的东西”并给出提示，真正执行在 _do_interact()
+func _check_items(_delta: float) -> void:
+    if dungeon == null or player == null:
+        return
+    var data: Dictionary = dungeon.rooms[current_cell]
+
+    _iact_kind = ""
+    _iact_item = {}
+    _iact_node = null
+    interact_text = ""
+
+    var best_d := 1e9
+
+    # 1) 地上的掉落物
+    for p in get_tree().get_nodes_in_group("pickup"):
+        if not is_instance_valid(p) or bool(p.taken):
+            continue
+        var d: float = player.global_position.distance_to(p.global_position)
+        if d < 64.0 and d < best_d:
+            best_d = d
+            _iact_kind = "pickup"
+            _iact_node = p
+            _iact_item = {}
+            interact_text = "拾取　%s" % _pickup_label(p)
+
+    # 2) 商店货位 / 宝箱
+    for item in data["items"]:
+        if bool(item.get("taken", false)):
+            continue
+        var d2: float = player.global_position.distance_to(item["pos"])
+        if d2 > 60.0 or d2 >= best_d:
+            continue
+        best_d = d2
+        _iact_kind = "item"
+        _iact_item = item
+        _iact_node = null
+        if str(item["kind"]) == "chest":
+            interact_text = "开启宝箱"
+        elif str(item["kind"]) == "altar_blood":
+            interact_text = "血祭：生命上限 -25%　→　伤害 +18%"
+        elif str(item["kind"]) == "altar_gold":
+            interact_text = "祭坛馈赠（随机强化）　%d 金币" % int(item.get("price", 0))
+        else:
+            var price := int(item.get("price", 0))
+            var afford: bool = gold >= price
+            interact_text = "%s　%d 金币%s" % [
+                _item_label(item), price, "" if afford else "（不足）"]
+
+
+func _do_interact() -> void:
+    if _iact_kind == "pickup":
+        if _iact_node != null and is_instance_valid(_iact_node):
+            _iact_node.collect()
+    elif _iact_kind == "item" and not _iact_item.is_empty():
+        _use_item(dungeon.rooms[current_cell], _iact_item)
+    else:
+        return
+
+    _iact_kind = ""
+    _iact_item = {}
+    _iact_node = null
+    interact_text = ""
+
+
+func _use_item(data: Dictionary, item: Dictionary) -> void:
+    var kind := str(item["kind"])
+
+    # 祭坛：两种代价，两种收益，都不走金币货架那套
+    if kind == "altar_blood":
+        _altar_blood(item)
+        return
+    if kind == "altar_gold":
+        _altar_gold(item)
+        return
+
+    if kind == "chest":
+        item["taken"] = true
+        play_sfx("pickup")
+        fx.burst(item["pos"], Color(1.0, 0.85, 0.35), 28, 260.0, 3.0)
+        fx.ring(item["pos"], Color(1.0, 0.85, 0.35), 50.0, 0.5)
+        var wid := str(data.get("chest_weapon", "smg"))
+        _spawn_pickup("weapon", item["pos"], wid)
+        gold += 12
+        hint_msg("宝箱：%s　＋12 金币" % _wname(wid), 2.6)
+        return
+
+    var price := int(item.get("price", 0))
+    if gold < price:
+        play_sfx("ui")
+        hint_msg("金币不足，还差 %d" % (price - gold), 1.4)
+        return
+
+    gold -= price
+    item["taken"] = true
+    play_sfx("pickup")
+    match kind:
+        "weapon":
+            var wid2 := str(item["weapon_id"])
+            _spawn_pickup("weapon", item["pos"], wid2)
+            hint_msg("购买：%s" % _wname(wid2), 2.2)
+        "heal":
+            player.heal(float(item.get("value", 45.0)))
+            fx.text(item["pos"], float(item.get("value", 45.0)), false)
+            hint_msg("购买：恢复生命", 2.2)
+        "energy":
+            player.energy = player.max_energy
+            hint_msg("购买：能量充满", 2.2)
+        "reroll":
+            _reroll_shop(data)
+            hint_msg("货架已刷新", 2.0)
+    fx.burst(item["pos"], Color(0.7, 0.95, 1.0), 16, 200.0, 2.4)
+
+
+## 血祭：拿四分之一的血量上限，换一条永久伤害线
+func _altar_blood(item: Dictionary) -> void:
+    if player == null:
+        return
+    if player.hp <= player.max_hp * 0.32:
+        play_sfx("ui")
+        hint_msg("生命太低，祭坛拒绝回应", 1.6)
+        return
+    var cost: float = float(player.max_hp) * 0.25
+    player.max_hp = maxf(20.0, player.max_hp - cost)
+    player.hp = maxf(1.0, player.hp - cost)
+    player.dmg_mult *= 1.18
+    item["taken"] = true
+    play_sfx("levelup")
+    white_flash = 0.35
+    shake(7.0)
+    fx.ring(item["pos"], Color(1.0, 0.35, 0.42), 120.0, 0.55)
+    fx.burst(item["pos"], Color(1.0, 0.38, 0.45), 28, 300.0, 3.2)
+    hint_msg("血祭：生命上限 -25%，伤害 +18%", 2.8)
+
+
+## 祭坛馈赠：花一笔钱，直接换一条随机强化
+func _altar_gold(item: Dictionary) -> void:
+    var price := int(item.get("price", 75))
+    if gold < price:
+        play_sfx("ui")
+        hint_msg("金币不足，还差 %d" % (price - gold), 1.4)
+        return
+    var opts := _roll_upgrades(1)
+    if opts.is_empty() or player == null:
+        hint_msg("祭坛没有更多可给的", 1.6)
+        return
+    gold -= price
+    item["taken"] = true
+    var up: Dictionary = opts[0]
+    player.apply_upgrade(str(up["id"]))
+    play_sfx("levelup")
+    white_flash = 0.30
+    fx.ring(item["pos"], Color(1.0, 0.85, 0.45), 110.0, 0.5)
+    fx.burst(item["pos"], Color(1.0, 0.86, 0.48), 24, 280.0, 3.0)
+    hint_msg("祭坛馈赠：%s" % str(up["name"]), 2.6)
+
+
+func _pickup_label(p) -> String:
+    if str(p.kind) == "weapon":
+        var w: Dictionary = GameData.WEAPONS.get(str(p.weapon_id), {})
+        var rid := str(w.get("rarity", "common"))
+        return "%s（%s）" % [str(w.get("name", "?")), str(GameData.RARITY_NAME.get(rid, ""))]
+    return "治疗 +%d" % int(p.amount)
+
+
+func _item_label(item: Dictionary) -> String:
+    match str(item["kind"]):
+        "weapon":
+            return _wname(str(item["weapon_id"]))
+        "heal":
+            return "治疗 +%d" % int(item.get("value", 45.0))
+        "energy":
+            return "能量充满"
+        "reroll":
+            return "刷新货架"
+        "altar_blood":
+            return "血祭"
+        "altar_gold":
+            return "祭坛馈赠"
+    return "?"
+
+
+## 商店刷新：把还没买走的枪换一批（已买走的位置不复原），并保证至少换出一把新枪
+func _reroll_shop(data: Dictionary) -> void:
+    var used := {}
+    var current := {}
+    for item in data["items"]:
+        if str(item["kind"]) == "weapon" and not bool(item["taken"]):
+            current[str(item["weapon_id"])] = true
+    for item in data["items"]:
+        if str(item["kind"]) != "weapon" or bool(item["taken"]):
+            continue
+        var cur := str(item["weapon_id"])
+        var wid := GameData.random_weapon_id(3)
+        for k in 60:
+            if not used.has(wid) and wid != cur and not current.has(wid):
+                break
+            wid = GameData.random_weapon_id(3)
+        used[wid] = true
+        item["weapon_id"] = wid
+        item["price"] = int(GameData.weapon_price(str(GameData.WEAPONS[wid]["rarity"])))
+    fx.burst(player.global_position, Color(0.7, 0.95, 1.0), 22, 260.0, 2.6)
+
+
+func _check_portal() -> void:
+    var data: Dictionary = dungeon.rooms[current_cell]
+    if str(data["type"]) != "boss" or not data["cleared"]:
+        return
+    if player.global_position.distance_to(GameConfig.ROOM_RECT.get_center()) < 48.0:
+        _next_floor()
+
+
+# ============================================================
+#  流程
+# ============================================================
+
+func start_run(idx: int) -> void:
+    idx = clampi(idx, 0, GameData.CHARACTERS.size() - 1)
+    chosen_char = GameData.CHARACTERS[idx]
+
+    if player != null and is_instance_valid(player):
+        player.queue_free()
+    player = null
+    _clear_entities()
+
+    kills = 0
+    gold = 0
+    run_time = 0.0
+    kills_since_upgrade = 0
+    combo = 0
+    combo_timer = 0.0
+    upgrade_options = []
+    _pending_upgrade = false
+    _dead_handled = false
+    floor_index = 1
+    endless = false
+    room_time = 0.0
+    enrage = 0.0
+    hurt_t = 0.0
+    show_stats = false
+
+    total_runs += 1
+    _save_records()
+
+    _start_floor(1, false)
+    state = "playing"
+    play_sfx("ui")
+    hint_msg("%s：%s" % [chosen_char["name"], chosen_char["tag"]], 2.6)
+
+
+func _start_floor(index: int, carry: bool) -> void:
+    floor_index = index
+    _clear_entities()
+    dungeon = DUNGEON_SCRIPT.new()
+    dungeon.generate(index)
+    current_cell = dungeon.start
+    _enter_room(dungeon.start, Vector2i.ZERO, carry)
+    fade = 1.0
+    if carry:
+        player.heal(30.0)
+        hint_msg("第 %d 层　·　恢复 30 生命" % index, 2.4)
+
+
+func _enter_room(cell: Vector2i, from_dir: Vector2i, carry := false) -> void:
+    current_cell = cell
+    var data: Dictionary = dungeon.rooms[cell]
+    _play_music("boss" if str(data["type"]) == "boss" else "dungeon")
+    room_time = 0.0
+    enrage = 0.0
+
+    _clear_entities()
+    _build_walls(bool(data["cleared"]))
+    _spawn_barrels(data)
+    _place_player(from_dir, carry)
+
+    if not bool(data["visited"]):
+        data["visited"] = true
+        _populate_room(data)
+    else:
+        enemies_left = count_enemies()
+
+    minimap.queue_redraw()
+    fade = maxf(fade, 0.6)
+
+
+func _place_player(from_dir: Vector2i, carry: bool) -> void:
+    var r: Rect2 = GameConfig.ROOM_RECT
+    if player == null or not is_instance_valid(player):
+        player = PLAYER_SCENE.instantiate()
+        player.game = self
+        entities.add_child(player)
+        player.setup(chosen_char)
+
+    var pos: Vector2 = r.get_center()
+    if from_dir != Vector2i.ZERO:
+        # 从哪扇门进来，就站在那扇门内侧，而不是直接闪到房间中心
+        var margin := 54.0
+        pos = Vector2(
+            r.get_center().x - float(from_dir.x) * (r.size.x * 0.5 - margin),
+            r.get_center().y - float(from_dir.y) * (r.size.y * 0.5 - margin))
+    else:
+        # 新一层从入口底部进场，像刚从楼梯走上来
+        pos = Vector2(r.get_center().x, r.end.y - 54.0)
+    for ob in dungeon.rooms[current_cell]["obstacles"]:
+        if (ob as Rect2).grow(28.0).has_point(pos):
+            pos = r.get_center()
+            break
+    player.global_position = pos
+    player.velocity = Vector2.ZERO
+
+
+func _populate_room(data: Dictionary) -> void:
+    var t := str(data["type"])
+
+    if t == "boss":
+        var bid := int(data.get("boss_id", 1))
+        var info: Dictionary = data.get("boss_info", GameData.BOSSES[bid])
+        var b = BOSS_SCENE.instantiate()
+        b.position = GameConfig.ROOM_RECT.get_center() + Vector2(0, -60)
+        entities.add_child(b)
+        b.game = self
+        b.player = player
+        b.setup(bid)
+        if floor_index > total_floors:
+            var bm: float = 1.0 + float(floor_index - total_floors) * 0.55
+            b.max_hp *= bm
+            b.hp = b.max_hp
+        enemies_left = 1
+        play_sfx("boss")
+        shake(14.0)
+        hint_msg("首领：%s" % str(info.get("name", "?")), 3.0)
+        return
+
+    var spawns: Array = data["spawns"]
+    for s in spawns:
+        spawn_enemy(str(s["kind"]), s["pos"], bool(s.get("elite", false)))
+    enemies_left = spawns.size()
+    if data.has("wave2"):
+        data["wave2_pending"] = true
+
+    if enemies_left == 0:
+        data["cleared"] = true
+        _build_walls(true)
+
+
+func _next_floor() -> void:
+    if floor_index >= total_floors and not endless:
+        _win()
+        return
+    play_sfx("door")
+    _start_floor(floor_index + 1, true)
+
+
+## 通关后继续往下打：层数没有上限，怪和首领按层数加血
+func start_endless() -> void:
+    if state != "win":
+        return
+    endless = true
+    state = "playing"
+    white_flash = 0.7
+    play_sfx("levelup")
+    _start_floor(floor_index + 1, true)
+    hint_msg("无尽深层　·　越往下越硬", 2.8)
+
+
+func _win() -> void:
+    if state == "win":
+        return
+    state = "win"
+    Engine.time_scale = 1.0
+    play_sfx("levelup")
+    shake(12.0)
+    _save_records()
+
+
+func on_player_died() -> void:
+    if _dead_handled:
+        return
+    _dead_handled = true
+    state = "dead"
+    Engine.time_scale = 1.0
+    play_sfx("death")
+    shake(20.0)
+    if player != null:
+        fx.burst(player.global_position, Color(1.0, 0.4, 0.4), 60, 320.0, 4.0)
+        fx.ring(player.global_position, Color(1.0, 0.45, 0.45), 120.0, 0.8)
+    _save_records()
+
+
+func back_to_menu() -> void:
+    state = "menu"
+    Engine.time_scale = 1.0
+    _clear_entities()
+    if player != null and is_instance_valid(player):
+        player.queue_free()
+    player = null
+    dungeon = null
+    upgrade_options = []
+    hint = ""
+    hint_time = 0.0
+    fade = 0.0
+    _play_music("dungeon")
+
+
+# ============================================================
+#  房间机关
+# ============================================================
+
+func _clear_entities() -> void:
+    if entities != null:
+        for c in entities.get_children():
+            if c == player:
+                continue
+            c.queue_free()
+    if turrets != null:
+        for c in turrets.get_children():
+            c.queue_free()
+
+
+func _wall(rect: Rect2) -> void:
+    if rect.size.x <= 0.5 or rect.size.y <= 0.5:
+        return
+    var sb := StaticBody2D.new()
+    sb.collision_layer = GameConfig.LAYER_WALL
+    sb.collision_mask = 0
+    sb.add_to_group("wall")
+    var cs := CollisionShape2D.new()
+    var shape := RectangleShape2D.new()
+    shape.size = rect.size
+    cs.shape = shape
+    cs.position = rect.get_center()
+    sb.add_child(cs)
+    room_physics.add_child(sb)
+
+
+func _build_walls(cleared: bool) -> void:
+    for c in room_physics.get_children():
+        c.queue_free()
+
+    var r: Rect2 = GameConfig.ROOM_RECT
+    var th: float = GameConfig.WALL_THICKNESS
+    var half_gap: float = GameConfig.DOOR_GAP * 0.5
+    var c: Vector2 = r.get_center()
+    var cell: Vector2i = current_cell
+
+    if dungeon.rooms.has(cell + Vector2i.UP):
+        _wall(Rect2(r.position.x - th, r.position.y - th, (c.x - half_gap) - (r.position.x - th), th))
+        _wall(Rect2(c.x + half_gap, r.position.y - th, (r.end.x + th) - (c.x + half_gap), th))
+        if not cleared:
+            _wall(Rect2(c.x - half_gap, r.position.y - th, GameConfig.DOOR_GAP, th))
+    else:
+        _wall(Rect2(r.position.x - th, r.position.y - th, r.size.x + th * 2.0, th))
+
+    if dungeon.rooms.has(cell + Vector2i.DOWN):
+        _wall(Rect2(r.position.x - th, r.end.y, (c.x - half_gap) - (r.position.x - th), th))
+        _wall(Rect2(c.x + half_gap, r.end.y, (r.end.x + th) - (c.x + half_gap), th))
+        if not cleared:
+            _wall(Rect2(c.x - half_gap, r.end.y, GameConfig.DOOR_GAP, th))
+    else:
+        _wall(Rect2(r.position.x - th, r.end.y, r.size.x + th * 2.0, th))
+
+    if dungeon.rooms.has(cell + Vector2i.LEFT):
+        _wall(Rect2(r.position.x - th, r.position.y - th, th, (c.y - half_gap) - (r.position.y - th)))
+        _wall(Rect2(r.position.x - th, c.y + half_gap, th, (r.end.y + th) - (c.y + half_gap)))
+        if not cleared:
+            _wall(Rect2(r.position.x - th, c.y - half_gap, th, GameConfig.DOOR_GAP))
+    else:
+        _wall(Rect2(r.position.x - th, r.position.y - th, th, r.size.y + th * 2.0))
+
+    if dungeon.rooms.has(cell + Vector2i.RIGHT):
+        _wall(Rect2(r.end.x, r.position.y - th, th, (c.y - half_gap) - (r.position.y - th)))
+        _wall(Rect2(r.end.x, c.y + half_gap, th, (r.end.y + th) - (c.y + half_gap)))
+        if not cleared:
+            _wall(Rect2(r.end.x, c.y - half_gap, th, GameConfig.DOOR_GAP))
+    else:
+        _wall(Rect2(r.end.x, r.position.y - th, th, r.size.y + th * 2.0))
+
+    for ob in dungeon.rooms[current_cell]["obstacles"]:
+        _wall(ob)
+
+
+# ============================================================
+#  战斗回调
+# ============================================================
+
+func spawn_enemy(kind: String, pos: Vector2, elite := false) -> void:
+    var e = ENEMY_SCENE.instantiate()
+    e.position = pos
+    entities.add_child(e)
+    e.game = self
+    e.player = player
+    e.setup(kind, elite)
+    if floor_index > total_floors:
+        var mult: float = 1.0 + float(floor_index - total_floors) * 0.35
+        e.max_hp *= mult
+        e.hp = e.max_hp
+
+
+func spawn_bullet(pos: Vector2, dir: Vector2, s: Dictionary, from_player: bool, dmg: float,
+        crit := false, chain_left := 0) -> void:
+    var b = BULLET_SCENE.instantiate()
+    b.position = pos
+    entities.add_child(b)
+    b.setup(dir, s, dmg, from_player, self, crit, chain_left)
+
+
+func on_enemy_killed(e, credit := true) -> void:
+    enemies_left = maxi(0, enemies_left - 1)
+
+    if credit:
+        kills += 1
+        kills_since_upgrade += 1
+        combo += 1
+        combo_timer = 3.0
+        var g: int = int(e.get("gold"))
+        gold += maxi(0, g)
+        if player != null:
+            player.on_kill()
+        if player != null and player.explode_on_kill > 0.0:
+            _death_explosion(e.position, player.explode_on_kill)
+        # 连杀到 5 / 10 / 20 连，触发一档短时狂热：鼓励主动进攻
+        if player != null and (combo == 5 or combo == 10 or combo == 20
+                or (combo > 20 and combo % 10 == 0)):
+            var lvl := 1
+            if combo >= 20:
+                lvl = 3
+            elif combo >= 10:
+                lvl = 2
+            player.trigger_frenzy(lvl)
+            play_sfx("levelup")
+            hint_msg("连杀 ×%d　·　狂热 %d 档：攻速 / 移速提升" % [combo, lvl], 1.8)
+        if kills_since_upgrade >= 9 and state == "playing":
+            kills_since_upgrade = 0
+            _pending_upgrade = true
+
+    _check_clear()
+
+
+## 强化「连锁爆破」：击杀时炸一圈
+func _death_explosion(pos: Vector2, dmg: float) -> void:
+    if _exploding:
+        return
+    _exploding = true
+    fx.ring(pos, Color(1.0, 0.65, 0.30), 90.0, 0.35)
+    fx.burst(pos, Color(1.0, 0.70, 0.30), 12, 250.0, 3.0)
+    play_sfx("explode")
+    for other in get_tree().get_nodes_in_group("enemy"):
+        if is_instance_valid(other) and other.position.distance_to(pos) < 90.0:
+            other.take_damage(dmg, (other.position - pos).normalized())
+    _exploding = false
+
+
+func on_boss_killed(b) -> void:
+    enemies_left = 0
+    kills += 1
+    var g: int = int(b.get("gold"))
+    gold += maxi(0, g)
+    if player != null:
+        player.on_kill()
+
+    play_sfx("explode")
+    fx.burst(b.position, Color(1.0, 0.62, 0.30), 90, 460.0, 5.0)
+    fx.ring(b.position, Color(1.0, 0.82, 0.40), 240.0, 1.0)
+    hitstop(0.26)
+    shake(26.0)
+
+    var data: Dictionary = dungeon.rooms[current_cell]
+    data["cleared"] = true
+    _build_walls(true)
+
+    # 首领死了，残余小怪一并清场，避免玩家被追着打
+    for e in get_tree().get_nodes_in_group("enemy"):
+        if is_instance_valid(e) and e != b:
+            e.take_damage(99999.0)
+
+    # 清小怪会顺带累积击杀，这里压掉强化弹窗，别打断“首领陨落”的时刻
+    _pending_upgrade = false
+    kills_since_upgrade = 0
+
+    hint_msg("首领陨落！踏入中央传送门前往下一层", 4.0)
+
+
+func _check_clear() -> void:
+    if state != "playing":
+        return
+    if enemies_left > 0:
+        return
+    var data: Dictionary = dungeon.rooms[current_cell]
+
+    # 精英房：第一波清完不开门，先放第二波
+    if bool(data.get("wave2_pending", false)):
+        data["wave2_pending"] = false
+        var w2: Array = data["wave2"]
+        for s in w2:
+            spawn_enemy(str(s["kind"]), s["pos"], bool(s.get("elite", false)))
+        enemies_left = w2.size()
+        hint_msg("第二波　·　精英增援", 1.8)
+        play_sfx("boss")
+        shake(7.0)
+        return
+
+    if bool(data["cleared"]):
+        return
+
+    data["cleared"] = true
+    _build_walls(true)
+    play_sfx("door")
+
+    if str(data["type"]) == "boss":
+        return
+
+    hint_msg("房间清空，门已开启", 1.6)
+    _maybe_drop()
+
+
+func _spawn_barrels(data: Dictionary) -> void:
+    var gone: Array = data.get("barrels_gone", [])
+    for p in data.get("barrels", []):
+        var dead := false
+        for g in gone:
+            if (g as Vector2).distance_to(p) < 2.0:
+                dead = true
+                break
+        if dead:
+            continue
+        var b = BARREL_SCENE.instantiate()
+        b.position = p
+        entities.add_child(b)
+        b.game = self
+
+
+## 木桶炸掉后把位置记进房间数据：再回到这间房不会原地刷新
+func on_barrel_destroyed(pos: Vector2) -> void:
+    if dungeon == null or not dungeon.rooms.has(current_cell):
+        return
+    var data: Dictionary = dungeon.rooms[current_cell]
+    var gone: Array = data.get("barrels_gone", [])
+    for p in data.get("barrels", []):
+        if (p as Vector2).distance_to(pos) < 24.0 and not gone.has(p):
+            gone.append(p)
+            break
+    data["barrels_gone"] = gone
+
+
+## 桶炸了：范围内敌我通吃，能把整屋子怪串起来
+func barrel_explode(pos: Vector2, radius: float, edmg: float, pdmg: float) -> void:
+    fx.ring(pos, Color(1.0, 0.65, 0.25), radius, 0.42)
+    fx.burst(pos, Color(1.0, 0.72, 0.30), 26, 380.0, 3.6)
+    play_sfx("explode")
+    shake(13.0)
+    hitstop(0.05)
+
+    for e in get_tree().get_nodes_in_group("enemy"):
+        if is_instance_valid(e) and e.position.distance_to(pos) < radius:
+            e.take_damage(edmg, (e.position - pos).normalized())
+    for other in get_tree().get_nodes_in_group("barrel"):
+        if is_instance_valid(other) and other.position.distance_to(pos) < radius:
+            other.hit(99999.0)
+    if player != null and player.global_position.distance_to(pos) < radius:
+        player.take_damage(pdmg, (player.global_position - pos).normalized())
+
+
+## 首领跨阶段：白闪 + 震屏 + 播报，把战斗切成三段
+func on_boss_phase(n: String, ph: int) -> void:
+    white_flash = 0.85
+    shake(11.0)
+    play_sfx("boss")
+    var label := "狂暴"
+    if ph == 2:
+        label = "负伤"
+    hint_msg("%s　·　%s" % [n, label], 2.2)
+    var boss = get_tree().get_first_node_in_group("boss")
+    if boss != null and is_instance_valid(boss):
+        fx.ring(boss.position, Color(1.0, 0.55, 0.35), 180.0, 0.55, 5.0)
+        fx.burst(boss.position, Color(1.0, 0.62, 0.35), 26, 320.0, 3.4)
+
+
+## 同系强化凑满 3 个：给一次共鸣奖励
+func on_set_bonus(tag: String, total: int) -> void:
+    var col: Color = GameData.tag_color(tag)
+    white_flash = 0.45
+    hitstop(0.06)
+    shake(6.0)
+    play_sfx("levelup")
+    hint_msg("★ %s" % str(GameData.SET_NAMES.get(tag, "")), 2.6)
+    if player != null:
+        fx.ring(player.global_position, col, 120.0, 0.5)
+        fx.burst(player.global_position, col, 22, 260.0, 2.8)
+
+
+func _maybe_drop() -> void:
+    var data: Dictionary = dungeon.rooms[current_cell]
+    var chance := 0.20
+    if str(data["type"]) == "elite":
+        chance = 0.95
+    if randf() > chance:
+        return
+    var maxr := clampi(floor_index, 1, 3)
+    var wid: String = GameData.random_weapon_id(maxr)
+    var pos: Vector2 = dungeon._spawn_pos(data["obstacles"])
+    _spawn_pickup("weapon", pos, wid)
+
+
+func _spawn_pickup(kind: String, pos: Vector2, wid := "smg", amount := 25.0) -> void:
+    var p = PICKUP_SCENE.instantiate()
+    p.position = pos
+    p.setup(kind, self, wid, amount)
+    entities.add_child(p)
+
+
+func on_pickup_weapon(wid: String, pos: Vector2) -> void:
+    if player == null:
+        return
+    var old: String = player.acquire_weapon(wid)
+    play_sfx("pickup")
+    fx.burst(pos, GameData.rarity_color(player.weapon_rarity()), 20, 220.0, 2.6)
+    if old == "":
+        hint_msg("获得：%s　DPS %d" % [player.weapon_name(), int(_dps(wid))], 2.0)
+    else:
+        # 换下来的枪不凭空消失，掉在脚边，随时可以按 E 再换回来
+        var drop_pos: Vector2 = player.global_position + Vector2(randf_range(-20.0, 20.0), randf_range(10.0, 24.0))
+        _spawn_pickup("weapon", drop_pos, old)
+        fx.burst(drop_pos, GameData.rarity_color(str(GameData.WEAPONS[old]["rarity"])), 14, 180.0, 2.2)
+        hint_msg("换枪：%s（DPS %d）　%s 已掉在脚边" % [
+            player.weapon_name(), int(_dps(wid)), _wname(old)], 2.8)
+
+
+## 只用来给玩家做“这把枪值不值得换”的粗对比，不吃任何加成
+func _dps(wid: String) -> float:
+    return GameData.weapon_dps(wid)
+
+
+func on_pickup_heal(amount: float, pos: Vector2) -> void:
+    if player == null:
+        return
+    player.heal(amount)
+    play_sfx("pickup")
+    fx.text(pos, amount, false)
+    fx.burst(pos, Color(0.95, 0.4, 0.45), 16, 180.0, 2.2)
+
+
+# ============================================================
+#  强化
+# ============================================================
+
+func _open_upgrade() -> void:
+    if state != "playing":
+        return
+    upgrade_options = _roll_upgrades(3)
+    if upgrade_options.is_empty():
+        return
+    state = "upgrade"
+    Engine.time_scale = 1.0
+    hovered_card = -1
+    play_sfx("levelup")
+
+
+func _roll_upgrades(n: int) -> Array:
+    var pool: Array = []
+    for u in GameData.UPGRADES:
+        var lvl: int = 0
+        if player != null and player.has_method("upgrade_level"):
+            lvl = player.upgrade_level(str(u["id"]))
+        if lvl < int(u.get("max", 5)):
+            pool.append(u)
+    pool.shuffle()
+    var out: Array = []
+    for i in mini(n, pool.size()):
+        var u: Dictionary = pool[i]
+        var tag := str(u.get("tag", "special"))
+        var cnt: int = 0
+        if player != null:
+            cnt = int(player.tag_counts.get(tag, 0))
+        out.append({
+            "id": str(u["id"]), "name": str(u["name"]), "tag": tag,
+            "desc": "【%s %d/3】%s" % [GameData.tag_name(tag), cnt % 3, str(u["desc"])],
+        })
+    return out
+
+
+func choose_upgrade(i: int) -> void:
+    if state != "upgrade":
+        return
+    if i < 0 or i >= upgrade_options.size():
+        return
+    var up: Dictionary = upgrade_options[i]
+    if player != null:
+        player.apply_upgrade(str(up["id"]))
+    play_sfx("ui")
+    state = "playing"
+    upgrade_options = []
+    hovered_card = -1
+    hint_msg("强化：%s" % str(up["name"]), 2.0)
+
+
+func card_rects() -> Array:
+    var out: Array = []
+    var w := 300.0
+    var h := 300.0
+    var gap := 34.0
+    var total := w * 3.0 + gap * 2.0
+    var x0: float = (GameConfig.VIEW_W - total) * 0.5
+    var y0 := 206.0
+    for i in 3:
+        out.append(Rect2(x0 + float(i) * (w + gap), y0, w, h))
+    return out
+
+
+func char_card_rects() -> Array:
+    var out: Array = []
+    var n: int = GameData.CHARACTERS.size()
+    var w := 262.0
+    var h := 420.0
+    var gap := 22.0
+    var total := w * float(n) + gap * float(n - 1)
+    var x0: float = (GameConfig.VIEW_W - total) * 0.5
+    for i in n:
+        out.append(Rect2(x0 + float(i) * (w + gap), 218.0, w, h))
+    return out
+
+
+# ============================================================
+#  输入
+# ============================================================
+
+func _unhandled_input(event: InputEvent) -> void:
+    if event is InputEventKey and event.pressed and not event.echo:
+        var k: int = event.keycode
+        if k == KEY_M:
+            music_on = not music_on
+            if _music != null:
+                if music_on:
+                    _music.volume_db = -14.0
+                    if not _music.playing and _music.stream != null:
+                        _music.play()
+                else:
+                    _music.stop()
+            hint_msg("音乐：%s" % ("开" if music_on else "关"), 1.0)
+            return
+        match state:
+            "menu":
+                if k >= KEY_1 and k <= KEY_4:
+                    start_run(k - KEY_1)
+                    return
+                if k == KEY_ESCAPE:
+                    get_tree().quit()
+                    return
+            "playing":
+                if k == KEY_E:
+                    _do_interact()
+                    return
+                if k == KEY_TAB:
+                    show_stats = not show_stats
+                    play_sfx("ui")
+                    return
+                if k == KEY_ESCAPE:
+                    state = "paused"
+                    Engine.time_scale = 1.0
+                    play_sfx("ui")
+                    return
+            "paused":
+                if k == KEY_ESCAPE:
+                    state = "playing"
+                    play_sfx("ui")
+                    return
+                if k == KEY_R:
+                    back_to_menu()
+                    return
+            "upgrade":
+                if k >= KEY_1 and k <= KEY_3:
+                    choose_upgrade(k - KEY_1)
+                    return
+            "dead", "win":
+                if k == KEY_R or k == KEY_ESCAPE:
+                    back_to_menu()
+                    return
+                if k == KEY_N and state == "win":
+                    start_endless()
+                    return
+
+    if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+        _on_click(event.position)
+
+    if event is InputEventMouseMotion:
+        _on_mouse_move(event.position)
+
+
+func _on_click(pos: Vector2) -> void:
+    if state == "menu":
+        var rs: Array = char_card_rects()
+        for i in rs.size():
+            if (rs[i] as Rect2).has_point(pos):
+                start_run(i)
+                return
+    elif state == "upgrade":
+        var cs: Array = card_rects()
+        for i in cs.size():
+            if i < upgrade_options.size() and (cs[i] as Rect2).has_point(pos):
+                choose_upgrade(i)
+                return
+
+
+func _on_mouse_move(pos: Vector2) -> void:
+    if state == "menu":
+        hovered_char = -1
+        var rs: Array = char_card_rects()
+        for i in rs.size():
+            if (rs[i] as Rect2).has_point(pos):
+                hovered_char = i
+    elif state == "upgrade":
+        hovered_card = -1
+        var cs: Array = card_rects()
+        for i in cs.size():
+            if (cs[i] as Rect2).has_point(pos):
+                hovered_card = i
+
+
+# ============================================================
+#  存档
+# ============================================================
+
+func _save_path() -> String:
+    return "user://save.cfg"
+
+
+func _load_save() -> void:
+    var cf := ConfigFile.new()
+    if cf.load(_save_path()) != OK:
+        return
+    best_floor = int(cf.get_value("record", "best_floor", 0))
+    best_kills = int(cf.get_value("record", "best_kills", 0))
+    total_runs = int(cf.get_value("record", "total_runs", 0))
+
+
+func _save_records() -> void:
+    if floor_index > best_floor:
+        best_floor = floor_index
+    if kills > best_kills:
+        best_kills = kills
+    var cf := ConfigFile.new()
+    cf.set_value("record", "best_floor", best_floor)
+    cf.set_value("record", "best_kills", best_kills)
+    cf.set_value("record", "total_runs", total_runs)
+    cf.save(_save_path())
+
+
+func _wname(wid: String) -> String:
+    var w: Dictionary = GameData.WEAPONS.get(wid, {})
+    return str(w.get("name", wid))
