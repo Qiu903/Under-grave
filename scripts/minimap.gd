@@ -10,6 +10,8 @@ const CLEAR_COLOR := Color(0.82, 0.79, 0.69)
 const DARK_COLOR := Color(0.11, 0.13, 0.17)
 const VISITED_COLOR := Color(0.30, 0.32, 0.37)
 const SPECIAL_COLOR := Color(0.78, 0.58, 0.28)
+## v13：首领房用紫色单独标出来，格心再压一个骷髅
+const BOSS_COLOR := Color(0.64, 0.36, 0.94)
 const PANEL_BG := Color(0.035, 0.045, 0.060, 0.94)
 const FRAME := Color(0.42, 0.37, 0.28, 0.75)
 const TEXT_DIM := Color(0.62, 0.60, 0.52)
@@ -24,7 +26,7 @@ func _process(_delta: float) -> void:
 
 
 func _is_special(t: String) -> bool:
-    return t in ["boss", "treasure", "shop", "altar", "elite"]
+    return t in ["boss", "treasure", "shop", "altar", "elite", "challenge", "trap", "rest"]
 
 
 func _draw() -> void:
@@ -84,6 +86,7 @@ func _draw() -> void:
         var visited: bool = bool(data["visited"])
         var cleared: bool = bool(data["cleared"])
         var special := _is_special(str(data["type"]))
+        var is_boss := str(data["type"]) == "boss"
 
         var p := base + Vector2(c - Vector2i(min_cx, min_cy)) * cell
         var rect := Rect2(p.x + 2.0, p.y + 2.0, cell - 4.0, cell - 4.0)
@@ -95,17 +98,28 @@ func _draw() -> void:
         elif visited:
             fill = VISITED_COLOR
 
-        # 特殊房只用一个固定金棕色：已清填色，未清只描边 + 小菱形
-        if special and cleared:
+        # 首领房：整层唯一一块紫色，未探索也保持紫调，方便玩家认路
+        if is_boss:
+            if cleared:
+                fill = BOSS_COLOR
+            elif visited:
+                fill = BOSS_COLOR.darkened(0.45)
+            else:
+                fill = Color(0.21, 0.13, 0.32)
+        # 其余特殊房仍用统一金棕：已清填色，未清只描边
+        elif special and cleared:
             fill = SPECIAL_COLOR
         draw_rect(Rect2(rect.position + Vector2(1.0, 2.0), rect.size), Color(0, 0, 0, 0.30))
         draw_rect(rect, fill)
-        if special and not cleared:
+        if is_boss:
+            draw_rect(rect, BOSS_COLOR, false, 1.6)
+            _draw_boss_mark(rect, cleared)
+        elif special and not cleared:
             draw_rect(rect, SPECIAL_COLOR, false, 1.5)
         elif cleared:
             draw_rect(Rect2(rect.position, Vector2(rect.size.x, 2.0)), Color(1, 1, 1, 0.18))
 
-        if special:
+        if special and not is_boss:
             var dp := rect.position + Vector2(rect.size.x - 4.5, 4.5)
             var dc := darken_color(SPECIAL_COLOR, 0.35) if cleared else SPECIAL_COLOR
             draw_colored_polygon(PackedVector2Array([
@@ -115,6 +129,23 @@ func _draw() -> void:
 
         if c == game.current_cell:
             draw_rect(rect.grow(2.0), Color(0.96, 0.93, 0.84, 0.95), false, 2.0)
+
+
+## 首领房的格心标识：一颗小骷髅。已清后暗一点，但不消失
+func _draw_boss_mark(rect: Rect2, cleared: bool) -> void:
+    var c := rect.get_center()
+    var bone := Color(0.94, 0.88, 1.0) if not cleared else Color(0.80, 0.70, 0.92)
+    var ink := Color(0.10, 0.05, 0.14, 0.95)
+    var r: float = minf(rect.size.x, rect.size.y) * 0.29
+    # 头骨
+    draw_circle(c + Vector2(0, -r * 0.28), r, bone)
+    draw_rect(Rect2(c.x - r * 0.62, c.y + r * 0.28, r * 1.24, r * 0.72), bone)
+    # 眼窝
+    draw_circle(c + Vector2(-r * 0.40, -r * 0.34), r * 0.27, ink)
+    draw_circle(c + Vector2(r * 0.40, -r * 0.34), r * 0.27, ink)
+    # 牙缝
+    for i in 3:
+        draw_rect(Rect2(c.x - r * 0.42 + float(i) * r * 0.36, c.y + r * 0.60, r * 0.14, r * 0.34), ink)
 
 
 func darken_color(c: Color, t: float) -> Color:

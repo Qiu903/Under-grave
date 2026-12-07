@@ -15,6 +15,7 @@ var parts: Array = []    # 普通粒子：烟雾、碎屑
 var glows: Array = []    # 加算粒子：火花、光点、枪口焰
 var bolts: Array = []    # 加算折线：连锁闪电
 var rings: Array = []    # 加算冲击环
+var flashes: Array = []  # 枪口锥形火光
 var texts: Array = []    # 飘字
 var font: Font
 
@@ -132,12 +133,168 @@ func smoke(pos: Vector2, count: int, color := Color(0.55, 0.55, 0.62)) -> void:
     _trim()
 
 
-## 枪口：一团光 + 几颗火星 + 一缕烟，开火才有“后坐”的视觉重量
-func muzzle(pos: Vector2, dir: Vector2, color: Color) -> void:
-    glow(pos + dir * 6.0, color, 16.0, 0.10)
-    spark(pos, color.lerp(Color.WHITE, 0.35), 4, 260.0, dir, 0.42)
-    if randf() < 0.5:
-        smoke(pos + dir * 4.0, 1, Color(0.50, 0.48, 0.55))
+## 枪口：按武器类型给不同形状的锥形火光、火星和烟
+func muzzle(pos: Vector2, dir: Vector2, color: Color, wid := "") -> void:
+    var white := color.lerp(Color.WHITE, 0.55)
+    match wid:
+        "shotgun":
+            flash(pos, dir, white, 38.0, 26.0, 0.11)
+            spark(pos, white, 12, 340.0, dir, 0.60)
+            smoke(pos + dir * 10.0, 3, Color(0.52, 0.48, 0.50))
+            shake_hint(2.2)
+        "rifle", "sniper":
+            flash(pos, dir, white, 46.0, 8.0, 0.09)
+            spark(pos, white, 5, 300.0, dir, 0.24)
+            smoke(pos + dir * 8.0, 1, Color(0.52, 0.50, 0.54))
+            shake_hint(1.6)
+        "laser", "prism":
+            flash(pos, dir, Color(0.86, 0.98, 1.0), 40.0, 6.0, 0.10)
+            ring(pos + dir * 6.0, color, 22.0, 0.18, 2.0)
+            spark(pos, white, 5, 260.0, dir, 0.18)
+        "tesla":
+            flash(pos, dir, Color(0.82, 0.96, 1.0), 30.0, 14.0, 0.10)
+            for i in 3:
+                var a := dir.angle() + randf_range(-0.8, 0.8)
+                bolt(pos, pos + Vector2(cos(a), sin(a)) * randf_range(22.0, 46.0),
+                        Color(0.72, 0.94, 1.0), 1.6)
+        "rocket":
+            flash(pos - dir * 6.0, -dir, Color(1.0, 0.66, 0.26), 26.0, 20.0, 0.14)
+            spark(pos - dir * 4.0, Color(1.0, 0.74, 0.34), 9, 220.0, -dir, 0.7)
+            smoke(pos + dir * 6.0, 4, Color(0.46, 0.42, 0.40))
+            shake_hint(3.4)
+        "flamer":
+            glow(pos + dir * 10.0, Color(1.0, 0.72, 0.30), 15.0, 0.15)
+            spark(pos, Color(1.0, 0.58, 0.18), 5, 180.0, dir, 0.45)
+            smoke(pos + dir * 12.0, 2, Color(0.46, 0.36, 0.30))
+        "frost", "wavegun":
+            flash(pos, dir, Color(0.86, 0.98, 1.0), 28.0, 18.0, 0.12)
+            ring(pos + dir * 4.0, color, 26.0, 0.25, 2.0)
+            spark(pos, Color(0.86, 0.98, 1.0), 7, 200.0, dir, 0.5)
+        "pulsar", "homing":
+            flash(pos, dir, color, 26.0, 16.0, 0.11)
+            ring(pos + dir * 5.0, color, 24.0, 0.22, 2.0)
+            glow(pos, color, 14.0, 0.16)
+        "boomerang", "chain":
+            spark(pos, color, 5, 180.0, dir, 0.6)
+            glow(pos, color, 10.0, 0.12)
+        "revolver":
+            flash(pos, dir, white, 34.0, 20.0, 0.12)
+            spark(pos, white, 10, 320.0, dir, 0.55)
+            smoke(pos + dir * 8.0, 2, Color(0.50, 0.46, 0.42))
+            shake_hint(2.8)
+        "bow", "frostbow":
+            glow(pos + dir * 8.0, color, 12.0, 0.14)
+            spark(pos, color, 5, 210.0, dir, 0.35)
+            ring(pos + dir * 4.0, color, 18.0, 0.16, 1.6)
+        "blunderbuss":
+            flash(pos, dir, white, 42.0, 30.0, 0.12)
+            spark(pos, white, 14, 360.0, dir, 0.72)
+            smoke(pos + dir * 10.0, 3, Color(0.50, 0.46, 0.44))
+            shake_hint(3.2)
+        "railgun":
+            flash(pos, dir, Color(0.82, 0.98, 1.0), 52.0, 7.0, 0.10)
+            ring(pos + dir * 8.0, color, 26.0, 0.18, 2.0)
+            spark(pos, white, 7, 320.0, dir, 0.22)
+        "plasma":
+            glow(pos, color, 15.0, 0.16)
+            spark(pos, color, 6, 230.0, dir, 0.5)
+            ring(pos + dir * 5.0, color, 20.0, 0.18, 1.6)
+        "meteor":
+            flash(pos - dir * 8.0, -dir, Color(1.0, 0.58, 0.18), 30.0, 24.0, 0.16)
+            spark(pos - dir * 4.0, Color(1.0, 0.72, 0.30), 10, 240.0, -dir, 0.75)
+            smoke(pos + dir * 8.0, 5, Color(0.40, 0.34, 0.30))
+            shake_hint(4.0)
+        "void":
+            ring(pos + dir * 5.0, color, 24.0, 0.22, 1.8)
+            glow(pos, color, 13.0, 0.18)
+            spark(pos, color, 4, 160.0, dir, 0.6)
+        _:
+            flash(pos, dir, white, 26.0, 15.0, 0.10)
+            spark(pos, white, 6, 270.0, dir, 0.42)
+            if randf() < 0.45:
+                smoke(pos + dir * 4.0, 1, Color(0.50, 0.48, 0.55))
+
+
+## 锥形枪口火光，朝 dir 张开
+func flash(pos: Vector2, dir: Vector2, color: Color, length: float, width: float, dur: float) -> void:
+    flashes.append({
+        "pos": pos, "dir": dir, "color": color, "len": length,
+        "wid": width, "life": dur, "max": dur,
+    })
+    if flashes.size() > 48:
+        flashes.pop_front()
+
+
+## 通用命中：按元素和武器给不同的碎屑 / 光环 / 电弧
+func hit(pos: Vector2, base_color: Color, element: String, wid: String,
+        dir := Vector2.ZERO, crit := false) -> void:
+    var c := base_color
+    if element != "":
+        c = GameArt.element_color(element)
+    if crit:
+        ring(pos, Color(1.0, 0.86, 0.44), 30.0, 0.22, 2.2)
+    match element:
+        "fire":
+            burst(pos, Color(1.0, 0.62, 0.22), 7, 170.0, 2.4)
+            spark(pos, Color(1.0, 0.82, 0.38), 7, 260.0, -dir, 0.9)
+            glow(pos, Color(1.0, 0.58, 0.20), 12.0, 0.18)
+            smoke(pos, 2, Color(0.42, 0.32, 0.28))
+        "ice":
+            debris(pos, Color(0.74, 0.94, 1.0), 5)
+            spark(pos, Color(0.90, 0.99, 1.0), 8, 210.0, -dir, 0.8)
+            ring(pos, Color(0.66, 0.92, 1.0), 24.0, 0.28, 1.6)
+        "poison":
+            burst(pos, Color(0.56, 0.94, 0.34), 9, 150.0, 2.6)
+            glow(pos, Color(0.62, 1.0, 0.40), 11.0, 0.22)
+            smoke(pos, 2, Color(0.36, 0.52, 0.30))
+        "shock":
+            spark(pos, Color(0.86, 0.98, 1.0), 9, 300.0, -dir, 1.0)
+            glow(pos, Color(0.76, 0.94, 1.0), 14.0, 0.16)
+            for i in 3:
+                var a := randf() * TAU
+                bolt(pos, pos + Vector2(cos(a), sin(a)) * randf_range(18.0, 42.0),
+                        Color(0.78, 0.94, 1.0), 1.4)
+        _:
+            spark(pos, c.lerp(Color.WHITE, 0.25), 6, 240.0, -dir, 0.75)
+            burst(pos, c, 4, 120.0, 1.7)
+            if wid in ["rocket", "lava"]:
+                smoke(pos, 2, Color(0.46, 0.38, 0.34))
+
+    # 重型武器命中多一圈冲击
+    if wid in ["shotgun", "sniper", "rocket", "hmg", "lava", "blunderbuss", "railgun", "revolver", "meteor"]:
+        ring(pos, c, 20.0 if wid != "rocket" and wid != "meteor" else 34.0, 0.20, 2.0)
+
+    # 新武器专属命中表现
+    match wid:
+        "bow", "frostbow":
+            debris(pos, c.lerp(Color.WHITE, 0.35), 4)
+            spark(pos, c, 5, 220.0, -dir, 0.6)
+        "railgun":
+            for i in 2:
+                var a := randf() * TAU
+                bolt(pos, pos + Vector2(cos(a), sin(a)) * randf_range(16.0, 34.0),
+                        Color(0.78, 0.96, 1.0), 1.3)
+        "meteor":
+            smoke(pos, 3, Color(0.38, 0.30, 0.26))
+            burst(pos, Color(1.0, 0.52, 0.18), 8, 210.0, 2.8)
+            ring(pos, Color(1.0, 0.62, 0.24), 30.0, 0.24, 2.4)
+        "void":
+            glow(pos, c, 12.0, 0.22)
+            ring(pos, c, 22.0, 0.24, 1.6)
+
+
+## 子弹打墙：小尘点 + 火花，方向沿墙面反弹
+func hit_wall(pos: Vector2, color: Color, wid: String, dir := Vector2.ZERO) -> void:
+    spark(pos, color.lerp(Color.WHITE, 0.30), 4, 180.0, -dir, 0.9)
+    smoke(pos, 1, Color(0.44, 0.42, 0.40))
+    if wid in ["rocket", "lava"]:
+        glow(pos, Color(1.0, 0.62, 0.24), 14.0, 0.2)
+
+
+## 让 game 根据武器重量做轻微震动，没有 game 时静默
+func shake_hint(power: float) -> void:
+    if game != null:
+        game.shake(power)
 
 
 func text(pos: Vector2, amount: float, crit := false, tint := Color(1, 1, 1)) -> void:
@@ -147,6 +304,17 @@ func text(pos: Vector2, amount: float, crit := false, tint := Color(1, 1, 1)) ->
         "vel": Vector2(randf_range(-24, 24), -95.0),
         "life": 0.62, "max": 0.62,
         "s": s, "crit": crit, "col": tint,
+    })
+    if texts.size() > MAX_TEXTS:
+        texts.pop_front()
+
+
+## v14：文字飘字，专门给元素反应这种“有名字”的事件用
+func label(pos: Vector2, txt: String, tint := Color.WHITE) -> void:
+    texts.append({
+        "pos": pos, "vel": Vector2(0, -44),
+        "life": 0.90, "max": 0.90,
+        "s": txt, "crit": false, "col": tint, "label": true,
     })
     if texts.size() > MAX_TEXTS:
         texts.pop_front()
@@ -204,6 +372,14 @@ func _process(delta: float) -> void:
                 ar.append(r)
         rings = ar
 
+    if not flashes.is_empty():
+        var af: Array = []
+        for f in flashes:
+            f["life"] -= delta
+            if f["life"] > 0.0:
+                af.append(f)
+        flashes = af
+
     if not texts.is_empty():
         var at: Array = []
         for t in texts:
@@ -217,7 +393,7 @@ func _process(delta: float) -> void:
         texts = at
 
     if not parts.is_empty() or not glows.is_empty() or not bolts.is_empty() \
-            or not rings.is_empty() or not texts.is_empty():
+            or not rings.is_empty() or not texts.is_empty() or not flashes.is_empty():
         queue_redraw()
         if add != null:
             add.queue_redraw()
@@ -254,6 +430,13 @@ func _draw() -> void:
     for t in texts:
         var alpha: float = clampf(float(t["life"]) / float(t["max"]), 0.0, 1.0)
         var col: Color = t["col"]
+        if bool(t.get("label", false)):
+            col.a = alpha
+            draw_string(font, t["pos"] + Vector2(1.0, 1.0) - Vector2(60.0, 0.0), t["s"],
+                    HORIZONTAL_ALIGNMENT_CENTER, 120, 15, Color(0, 0, 0, alpha * 0.62))
+            draw_string(font, t["pos"] - Vector2(60.0, 0.0), t["s"],
+                    HORIZONTAL_ALIGNMENT_CENTER, 120, 15, col)
+            continue
         if bool(t["crit"]):
             col = Color(1.0, 0.88, 0.40)
         col.a = alpha
@@ -291,11 +474,30 @@ func draw_additive(ci: CanvasItem) -> void:
         c2.a = a2
         ci.draw_polyline(b["pts"], c2.lerp(Color.WHITE, 0.65), maxf(1.0, float(b["w"]) * 0.45), true)
 
+    # 枪口火光：实心锥 + 白色内芯
+    for f in flashes:
+        var kf: float = clampf(float(f["life"]) / float(f["max"]), 0.0, 1.0)
+        var cf: Color = f["color"]
+        var d: Vector2 = f["dir"]
+        var n := d.orthogonal()
+        var ln: float = float(f["len"]) * (0.35 + 0.65 * kf)
+        var wd: float = float(f["wid"]) * kf
+        cf.a = kf * 0.55
+        ci.draw_colored_polygon(PackedVector2Array([
+            f["pos"] + d * ln, f["pos"] + n * wd,
+            f["pos"] + d * ln * 0.1, f["pos"] - n * wd,
+        ]), cf)
+        cf.a = kf * 0.95
+        ci.draw_colored_polygon(PackedVector2Array([
+            f["pos"] + d * ln * 0.78, f["pos"] + n * wd * 0.42,
+            f["pos"] + d * ln * 0.05, f["pos"] - n * wd * 0.42,
+        ]), cf.lerp(Color.WHITE, 0.55))
+
     var ring_tex := GameArt.tex("fx_ring")
     for r in rings:
         var k: float = float(r["t"]) / float(r["dur"])
-        var c3: Color = r["color"]
         var rad: float = float(r["r"]) * (0.22 + 0.78 * k)
+        var c3: Color = r["color"]
         c3.a = (1.0 - k) * 0.85
         if ring_tex != null:
             ci.draw_set_transform(r["pos"], k * 0.8, Vector2.ONE)

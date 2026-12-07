@@ -1,16 +1,28 @@
 extends CharacterBody2D
 ## 玩家：移动、瞄准、射击、冲刺、主动技能，以及全部成长属性。
 
-const BODY_RADIUS := 14.0
+const BODY_RADIUS := 11.0
+const ART_SIZE := 72.0          # v11：主角立绘从 96 缩到 72，房间显得更开阔
+const HAND_X := 20.0
+const HAND_Y := 15.0
+const MUZZLE := 26.0
 const DASH_SPEED := 780.0
 const DASH_TIME := 0.13
 const DASH_CD := 1.00
+# ---- 耐力（体力）：闪避冲刺与位移技能消耗，脱战短暂停顿后自动回复 ----
+const STAMINA_DASH := 18.0
+const STAMINA_MOVE_SKILL := 26.0
+const STAMINA_REGEN := 30.0
+const STAMINA_DELAY := 0.9
 const TURRET_SCENE := preload("res://scenes/turret.tscn")
 
 var game = null
 var character: Dictionary = {}
 var weapon: Dictionary = {}
 var weapon_id := "pistol"
+var anim_t := 0.0
+var run_phase := 0.0          # 跑步帧相位：跟位移绑定，脚不打滑
+var idle_phase := 0.0
 
 # ---- 基础 ----
 var max_hp := 100.0
@@ -19,6 +31,9 @@ var max_shield := 50.0
 var shield := 50.0
 var max_energy := 100.0
 var energy := 100.0
+var max_stamina := 100.0
+var stamina := 100.0
+var stamina_regen_delay := 0.0
 var speed := 230.0
 var slow_timer := 0.0
 var slow_mult := 1.0
@@ -99,6 +114,9 @@ func setup(ch: Dictionary) -> void:
     shield = max_shield
     max_energy = ch["energy"]
     energy = max_energy
+    max_stamina = float(ch.get("stamina", 100.0))
+    stamina = max_stamina
+    stamina_regen_delay = 0.0
     speed = ch["speed"]
 
     # 每局重开都从干净的成长状态起步
@@ -188,6 +206,15 @@ func _physics_process(delta: float) -> void:
     flash = maxf(0.0, flash - delta * 5.0)
     recoil = maxf(0.0, recoil - delta * 12.0)
     muzzle = maxf(0.0, muzzle - delta * 14.0)
+    anim_t += delta * (9.0 if velocity.length() > 20.0 else 2.2)
+
+    # 序列帧相位：跑步帧按走过的距离推进（每 30px 一帧，四帧一个循环），
+    # 待机帧按时间推进。位移绑定保证脚不打滑。
+    if velocity.length() > 20.0:
+        run_phase += velocity.length() * delta / 30.0
+        idle_phase = 0.0
+    else:
+        idle_phase += delta * 2.4
 
     # 冲刺残影：只留最近 500 毫秒的 8 个采样
     if not afterimages.is_empty():
@@ -238,11 +265,44 @@ func _physics_process(delta: float) -> void:
 func _regen(delta: float) -> void:
     if since_hit > 2.5 and shield < max_shield:
         shield = minf(max_shield, shield + 16.0 * delta)
+    # 能量是“持续输出”的门槛，回得太快等于没有门槛：v13 起从 7/s 降到 4.2/s
+    # v14：楼层词缀可以改这条线（奥能潮汐 +70%），让每层的节奏不一样
+    var emod := 1.0
+    if game != null:
+        emod = game.mod_v("energy")
     if energy < max_energy:
-        energy = minf(max_energy, energy + 7.0 * energy_regen_mult * delta)
+        energy = minf(max_energy, energy + 4.2 * energy_regen_mult * emod * delta)
+    # 耐力：花掉后停 STAMINA_DELAY 秒才开始回，回速固定，不吃能量回复加成
+    if stamina_regen_delay > 0.0:
+        stamina_regen_delay -= delta
+    elif stamina < max_stamina:
+        stamina = minf(max_stamina, stamina + STAMINA_REGEN * delta)
+
+
+## 花体力：不够就返回 false，动作不生效、不进技能冷却
+func _spend_stamina(n: float) -> bool:
+    if stamina < n:
+        if game != null:
+            game.hint_msg("体力不足", 0.8)
+            game.play_sfx("ui")
+        return false
+    stamina -= n
+    stamina_regen_delay = STAMINA_DELAY
+    return true
+
+
+func add_stamina(n: float) -> void:
+    stamina = minf(max_stamina, stamina + n)
+
+
+## v13：完美闪避的护盾回流。只补护盾，不越过上限，也不触发“护盾充满”那类特效
+func add_shield(n: float) -> void:
+    shield = minf(max_shield, shield + n)
 
 
 func _start_dash(input: Vector2) -> void:
+    if not _spend_stamina(STAMINA_DASH):
+        return
     dash_dir = input.normalized() if input != Vector2.ZERO else aim
     dash_time = DASH_TIME
     invuln = maxf(invuln, DASH_TIME + 0.06)
@@ -317,6 +377,7 @@ func _try_fire() -> void:
         "behavior": weapon["behavior"],
         "life": float(weapon["life"]),
         "element": el,
+        "wid": weapon_id,
         "chain": int(weapon.get("chain", 0)) + (shock_chain if el == "shock" else 0),
         "blast": float(weapon.get("blast", 0.0)),
         "burn": burn_mult,
@@ -335,13 +396,13 @@ func _try_fire() -> void:
         else:
             a = base + randf_range(-spread, spread)
         var d := Vector2(cos(a), sin(a))
-        game.spawn_bullet(muzzle_origin + d * 24.0, d, stats, true, dmg, crit,
+        game.spawn_bullet(muzzle_origin + d * MUZZLE, d, stats, true, dmg, crit,
                 int(stats["chain"]))
 
     recoil = 1.0
     muzzle = 1.0
-    game.fx.muzzle(muzzle_origin + aim * 26.0, aim, weapon["color"])
-    game.fx.spark(muzzle_origin + aim * 22.0, weapon["color"], 2, 150.0, aim, 0.55)
+    game.fx.muzzle(muzzle_origin + aim * MUZZLE, aim, weapon["color"], weapon_id)
+    game.fx.spark(muzzle_origin + aim * (MUZZLE - 2.0), weapon["color"], 3, 190.0, aim, 0.55)
     game.play_sfx(_shoot_sfx())
     game.shake(0.8)
 
@@ -425,8 +486,13 @@ func skill_ratio() -> float:
 func use_skill() -> void:
     if game == null or game.state != "playing" or not skill_ready():
         return
+    var sk := str(character["skill"])
+    # 位移类技能（骑士冲锋 / 刺客影袭）额外吃耐力；站桩与召唤类不耗
+    if sk == "charge" or sk == "blink":
+        if not _spend_stamina(STAMINA_MOVE_SKILL):
+            return
     skill_timer = float(character["skill_cd"]) * skill_cd_mult
-    match str(character["skill"]):
+    match sk:
         "charge":
             _skill_charge()
         "nova":
@@ -454,7 +520,9 @@ func _charge_touch() -> void:
     for e in get_tree().get_nodes_in_group("enemy"):
         if not is_instance_valid(e) or charge_hits.has(e):
             continue
-        if position.distance_to(e.position) < 30.0 + e.radius:
+        # 冲锋的判定与子弹保持一致，跟着敌人的实际命中体积走
+        var hit_r: float = float(e.get("hit_radius")) if e.get("hit_radius") != null else float(e.radius)
+        if position.distance_to(e.position) < 30.0 + hit_r:
             charge_hits.append(e)
             e.take_damage(45.0 * dmg_mult, dash_dir)
             game.fx.burst(e.position, character["color"], 10, 200.0, 2.5)
@@ -532,8 +600,9 @@ func take_damage(amount: float, from_dir: Vector2 = Vector2.ZERO) -> void:
     if from_dir != Vector2.ZERO:
         game.flash_hurt(-from_dir)
 
-    var dmg := amount * (1.0 - armor)
+    var dmg: float = amount * (1.0 - armor) * float(game.mod_v("enemy_dmg"))
     var remain := dmg
+    game.damage_taken += dmg
     var had_shield := shield > 0.0
     if shield > 0.0:
         var absorbed := minf(shield, remain)
@@ -701,7 +770,7 @@ func _draw() -> void:
         var c := base_color
         c.a = k * 0.30
         GameArt.blit_flip(self, art_id, (a["pos"] as Vector2) - global_position,
-                58.0, c, bool(a.get("flip", false)))
+                ART_SIZE, c, bool(a.get("flip", false)))
 
     var aura := base_color
     aura.a = 0.10
@@ -715,7 +784,17 @@ func _draw() -> void:
         draw_arc(Vector2.ZERO, BODY_RADIUS + 6.0, 0.0, TAU, 28, Color(0.45, 0.75, 1.0, 0.55), 2.0, true)
 
     var off := -aim * recoil * 3.0
-    if not GameArt.blit_flip(self, art_id, off, 58.0, col, flip):
+    var moving: bool = velocity.length() > 20.0
+    var bob := sin(anim_t) * (1.8 if moving else 0.7)
+    off += Vector2(0.0, bob)
+
+    # 序列帧：跑动四帧 / 待机两帧；缺帧时退回单张立绘
+    var suffix := "run" if moving else "idle"
+    var fn := (int(run_phase) % 4) if moving else (int(idle_phase) % 2)
+    var drawn := GameArt.blit_frame(self, art_id, suffix, fn, off, ART_SIZE, col, flip)
+    if not drawn:
+        drawn = GameArt.blit_flip(self, art_id, off, ART_SIZE, col, flip)
+    if not drawn:
         _draw_fallback(col)
 
     _draw_held_weapon(col, flip, off)
@@ -724,7 +803,7 @@ func _draw() -> void:
     if muzzle > 0.0:
         var m: Color = weapon.get("color", Color.WHITE)
         m.a = muzzle
-        draw_circle(_hand_offset(flip) + aim * 26.0, 5.0 * muzzle + 2.0, m)
+        draw_circle(_hand_offset(flip) + aim * MUZZLE, 5.0 * muzzle + 2.0, m)
 
     # 技能冷却时在脚下描一圈进度，就绪后交给 HUD 提示
     if character.has("skill"):
@@ -736,7 +815,7 @@ func _draw() -> void:
 
 ## 手的位置：平铺视角下枪在身体一侧，朝左时镜像
 func _hand_offset(flip: bool) -> Vector2:
-    return Vector2(-13.0 if flip else 13.0, 3.0)
+    return Vector2(-HAND_X if flip else HAND_X, HAND_Y)
 
 
 ## 手上的武器：和地上掉落共用同一张 weapon_<id>.png
@@ -747,7 +826,7 @@ func _draw_held_weapon(mod: Color, flip: bool, off: Vector2) -> void:
     var hand := _hand_offset(flip) + off
     var sy := -1.0 if flip else 1.0
     draw_set_transform(hand, aim.angle(), Vector2(1.0, sy))
-    draw_texture_rect(wt, Rect2(-24.0, -12.0, 48.0, 24.0), false, mod)
+    draw_texture_rect(wt, Rect2(-21.0, -19.5, 48.0, 24.0), false, mod)
     draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 

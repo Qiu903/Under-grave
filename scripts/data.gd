@@ -213,6 +213,150 @@ const WEAPONS := {
         "life": 0.9, "color": Color(0.98, 0.86, 1.00),
         "element": "shock", "chain": 0, "blast": 0.0, "crit_bonus": 0.05,
     },
+    "revolver": {
+        "name": "重型左轮", "rarity": "rare",
+        "dmg": 38.0, "rate": 0.32, "speed": 920.0, "spread": 1.0, "count": 1,
+        "energy": 0.6, "pierce": 1, "behavior": "normal", "radius": 4.4,
+        "life": 1.15, "color": Color(1.00, 0.82, 0.48),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.12,
+    },
+    "bow": {
+        "name": "猎风长弓", "rarity": "uncommon",
+        "dmg": 26.0, "rate": 0.34, "speed": 1020.0, "spread": 0.6, "count": 1,
+        "energy": 0.45, "pierce": 2, "behavior": "normal", "radius": 3.8,
+        "life": 1.35, "color": Color(0.72, 0.92, 0.55),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.10,
+    },
+    "blunderbuss": {
+        "name": "喇叭霰弹", "rarity": "uncommon",
+        "dmg": 12.0, "rate": 0.62, "speed": 690.0, "spread": 24.0, "count": 5,
+        "energy": 0.9, "pierce": 0, "behavior": "normal", "radius": 3.2,
+        "life": 0.48, "color": Color(0.92, 0.66, 0.36),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "railgun": {
+        "name": "磁轨穿刺枪", "rarity": "rare",
+        "dmg": 46.0, "rate": 0.30, "speed": 1180.0, "spread": 0.3, "count": 1,
+        "energy": 1.2, "pierce": 5, "behavior": "normal", "radius": 4.0,
+        "life": 1.0, "color": Color(0.62, 0.94, 1.00),
+        "element": "shock", "chain": 0, "blast": 0.0, "crit_bonus": 0.05,
+    },
+    "frostbow": {
+        "name": "冰棱弓", "rarity": "rare",
+        "dmg": 27.0, "rate": 0.30, "speed": 1040.0, "spread": 0.6, "count": 1,
+        "energy": 0.7, "pierce": 2, "behavior": "normal", "radius": 3.8,
+        "life": 1.25, "color": Color(0.72, 0.96, 1.00),
+        "element": "ice", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "plasma": {
+        "name": "等离子三连发", "rarity": "epic",
+        "dmg": 8.0, "rate": 0.18, "speed": 820.0, "spread": 12.0, "count": 3,
+        "energy": 1.0, "pierce": 0, "behavior": "normal", "radius": 3.2,
+        "life": 0.95, "color": Color(0.82, 0.66, 1.00),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "meteor": {
+        "name": "陨星炮", "rarity": "legendary",
+        "dmg": 150.0, "rate": 0.82, "speed": 520.0, "spread": 1.0, "count": 1,
+        "energy": 3.0, "pierce": 0, "behavior": "explode", "radius": 11.0,
+        "life": 1.5, "color": Color(1.00, 0.42, 0.22),
+        "element": "fire", "chain": 0, "blast": 126.0, "crit_bonus": 0.0,
+    },
+    "void": {
+        "name": "虚空追猎者", "rarity": "epic",
+        "dmg": 18.0, "rate": 0.18, "speed": 540.0, "spread": 6.0, "count": 1,
+        "energy": 1.4, "pierce": 0, "behavior": "homing", "radius": 4.2,
+        "life": 2.2, "color": Color(0.62, 0.42, 1.00),
+        "element": "poison", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    # ------------------------------------------------------------
+    #  v13：仿元气骑士补的一批枪械 / 法术武器
+    #  每条线都尽量给出“形状差异”，而不是只换颜色和数字
+    # ------------------------------------------------------------
+    "carbine": {
+        "name": "游击步枪", "rarity": "common",
+        "dmg": 16.0, "rate": 0.18, "speed": 840.0, "spread": 4.0, "count": 1,
+        "energy": 0.20, "pierce": 0, "behavior": "normal", "radius": 3.6,
+        "life": 1.05, "color": Color(0.78, 0.88, 0.55),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "bubble": {
+        "name": "泡泡枪", "rarity": "common",
+        "dmg": 9.0, "rate": 0.10, "speed": 460.0, "spread": 6.0, "count": 1,
+        "energy": 0.15, "pierce": 2, "behavior": "normal", "radius": 8.0,
+        "life": 1.40, "color": Color(0.55, 0.88, 1.00),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "uzi": {
+        "name": "微型冲锋枪", "rarity": "uncommon",
+        "dmg": 6.5, "rate": 0.06, "speed": 800.0, "spread": 9.0, "count": 1,
+        "energy": 0.16, "pierce": 0, "behavior": "normal", "radius": 3.0,
+        "life": 0.90, "color": Color(0.85, 0.90, 0.70),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "sawnoff": {
+        "name": "双管短喷", "rarity": "uncommon",
+        "dmg": 14.0, "rate": 0.95, "speed": 700.0, "spread": 26.0, "count": 8,
+        "energy": 1.10, "pierce": 0, "behavior": "normal", "radius": 3.4,
+        "life": 0.50, "color": Color(1.00, 0.72, 0.42),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "poisonbow": {
+        "name": "腐蚀弓", "rarity": "uncommon",
+        "dmg": 30.0, "rate": 0.28, "speed": 980.0, "spread": 0.8, "count": 1,
+        "energy": 0.55, "pierce": 1, "behavior": "normal", "radius": 4.0,
+        "life": 1.30, "color": Color(0.66, 0.92, 0.42),
+        "element": "poison", "chain": 0, "blast": 0.0, "crit_bonus": 0.05,
+    },
+    "grenade": {
+        "name": "榴弹发射器", "rarity": "rare",
+        "dmg": 92.0, "rate": 0.72, "speed": 560.0, "spread": 2.0, "count": 1,
+        "energy": 1.60, "pierce": 0, "behavior": "explode", "radius": 8.0,
+        "life": 1.50, "color": Color(0.95, 0.72, 0.36),
+        "element": "", "chain": 0, "blast": 86.0, "crit_bonus": 0.0,
+    },
+    "frostcannon": {
+        "name": "霜冻炮", "rarity": "rare",
+        "dmg": 84.0, "rate": 0.66, "speed": 600.0, "spread": 2.0, "count": 1,
+        "energy": 1.50, "pierce": 0, "behavior": "explode", "radius": 9.0,
+        "life": 1.40, "color": Color(0.60, 0.90, 1.00),
+        "element": "ice", "chain": 0, "blast": 94.0, "crit_bonus": 0.0,
+    },
+    "shockrifle": {
+        "name": "电弧步枪", "rarity": "rare",
+        "dmg": 32.0, "rate": 0.22, "speed": 950.0, "spread": 2.0, "count": 1,
+        "energy": 0.80, "pierce": 0, "behavior": "chain", "radius": 4.0,
+        "life": 1.00, "color": Color(0.70, 0.90, 1.00),
+        "element": "shock", "chain": 1, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "staff": {
+        "name": "奥术法杖", "rarity": "rare",
+        "dmg": 20.0, "rate": 0.28, "speed": 480.0, "spread": 6.0, "count": 2,
+        "energy": 1.00, "pierce": 0, "behavior": "homing", "radius": 5.0,
+        "life": 2.20, "color": Color(0.82, 0.62, 1.00),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "trishot": {
+        "name": "三叉散射", "rarity": "epic",
+        "dmg": 26.0, "rate": 0.44, "speed": 800.0, "spread": 14.0, "count": 3,
+        "energy": 1.40, "pierce": 0, "behavior": "normal", "radius": 3.4,
+        "life": 0.95, "color": Color(0.98, 0.78, 0.50),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "drill": {
+        "name": "穿甲钻头", "rarity": "epic",
+        "dmg": 45.0, "rate": 0.26, "speed": 900.0, "spread": 1.5, "count": 1,
+        "energy": 1.20, "pierce": 8, "behavior": "normal", "radius": 4.2,
+        "life": 1.10, "color": Color(0.95, 0.70, 0.42),
+        "element": "", "chain": 0, "blast": 0.0, "crit_bonus": 0.0,
+    },
+    "starfall": {
+        "name": "星陨杖", "rarity": "legendary",
+        "dmg": 128.0, "rate": 0.60, "speed": 520.0, "spread": 1.5, "count": 1,
+        "energy": 2.80, "pierce": 0, "behavior": "explode", "radius": 10.0,
+        "life": 1.50, "color": Color(1.00, 0.62, 0.85),
+        "element": "fire", "chain": 0, "blast": 118.0, "crit_bonus": 0.0,
+    },
 }
 
 # ============================================================
@@ -223,6 +367,7 @@ const CHARACTERS := [
     {
         "id": "knight", "name": "骑士",
         "hp": 130.0, "shield": 50.0, "energy": 100.0, "speed": 228.0,
+        "stamina": 120.0,
         "start_weapon": "pistol", "color": Color(0.98, 0.82, 0.40),
         "skill": "charge", "skill_cd": 8.0,
         "skill_name": "无畏冲锋",
@@ -234,6 +379,7 @@ const CHARACTERS := [
     {
         "id": "mage", "name": "法师",
         "hp": 80.0, "shield": 70.0, "energy": 150.0, "speed": 212.0,
+        "stamina": 110.0,
         "start_weapon": "laser", "color": Color(0.62, 0.72, 1.00),
         "skill": "nova", "skill_cd": 6.5,
         "skill_name": "奥术新星",
@@ -245,6 +391,7 @@ const CHARACTERS := [
     {
         "id": "assassin", "name": "刺客",
         "hp": 90.0, "shield": 30.0, "energy": 110.0, "speed": 272.0,
+        "stamina": 140.0,
         "start_weapon": "smg", "color": Color(0.55, 0.95, 0.85),
         "skill": "blink", "skill_cd": 5.0,
         "skill_name": "影袭",
@@ -256,6 +403,7 @@ const CHARACTERS := [
     {
         "id": "engineer", "name": "工程师",
         "hp": 100.0, "shield": 60.0, "energy": 120.0, "speed": 220.0,
+        "stamina": 120.0,
         "start_weapon": "rifle", "color": Color(0.95, 0.65, 0.45),
         "skill": "turret", "skill_cd": 11.0,
         "skill_name": "部署炮台",
@@ -272,52 +420,52 @@ const CHARACTERS := [
 # ============================================================
 const ENEMIES := {
     "warden": {
-        "name": "结盾者", "hp": 62.0, "speed": 74.0, "radius": 15.0, "dmg": 6.0,
+        "name": "结盾者", "hp": 68.0, "speed": 74.0, "radius": 15.0, "dmg": 7.0,
         "color": Color(0.45, 0.82, 0.98), "behavior": "ward",
         "gold": 13, "min_floor": 2, "weight": 12,
     },
     "hexer": {
-        "name": "咒缚者", "hp": 70.0, "speed": 66.0, "radius": 16.0, "dmg": 6.0,
+        "name": "咒缚者", "hp": 76.0, "speed": 66.0, "radius": 16.0, "dmg": 7.0,
         "color": Color(0.72, 0.52, 0.96), "behavior": "hex",
         "gold": 14, "min_floor": 3, "weight": 10,
     },
     "slime": {
-        "name": "黏液怪", "hp": 30.0, "speed": 98.0, "radius": 14.0, "dmg": 7.0,
+        "name": "黏液怪", "hp": 34.0, "speed": 100.0, "radius": 14.0, "dmg": 8.0,
         "color": Color(0.88, 0.35, 0.35), "behavior": "chase",
         "gold": 6, "min_floor": 1, "weight": 30,
     },
     "shooter": {
-        "name": "射手", "hp": 26.0, "speed": 72.0, "radius": 14.0, "dmg": 5.0,
+        "name": "射手", "hp": 30.0, "speed": 72.0, "radius": 14.0, "dmg": 6.0,
         "color": Color(0.72, 0.45, 0.95), "behavior": "ranged",
         "gold": 8, "min_floor": 1, "weight": 26,
     },
     "rusher": {
-        "name": "冲锋兵", "hp": 44.0, "speed": 112.0, "radius": 16.0, "dmg": 11.0,
+        "name": "冲锋兵", "hp": 50.0, "speed": 114.0, "radius": 16.0, "dmg": 13.0,
         "color": Color(0.98, 0.55, 0.25), "behavior": "charge",
         "gold": 10, "min_floor": 1, "weight": 20,
     },
     "bomber": {
-        "name": "自爆虫", "hp": 22.0, "speed": 150.0, "radius": 13.0, "dmg": 24.0,
+        "name": "自爆虫", "hp": 26.0, "speed": 152.0, "radius": 13.0, "dmg": 28.0,
         "color": Color(0.95, 0.85, 0.30), "behavior": "explode",
         "gold": 9, "min_floor": 1, "weight": 16,
     },
     "sniper": {
-        "name": "狙击手", "hp": 32.0, "speed": 62.0, "radius": 15.0, "dmg": 16.0,
+        "name": "狙击手", "hp": 36.0, "speed": 62.0, "radius": 15.0, "dmg": 19.0,
         "color": Color(0.55, 0.85, 1.00), "behavior": "snipe",
         "gold": 12, "min_floor": 2, "weight": 14,
     },
     "orbit": {
-        "name": "游走者", "hp": 38.0, "speed": 130.0, "radius": 14.0, "dmg": 8.0,
+        "name": "游走者", "hp": 42.0, "speed": 132.0, "radius": 14.0, "dmg": 9.0,
         "color": Color(0.85, 0.55, 0.95), "behavior": "orbit",
         "gold": 11, "min_floor": 2, "weight": 14,
     },
     "summoner": {
-        "name": "召唤者", "hp": 46.0, "speed": 58.0, "radius": 17.0, "dmg": 6.0,
+        "name": "召唤者", "hp": 52.0, "speed": 58.0, "radius": 17.0, "dmg": 7.0,
         "color": Color(0.60, 0.90, 0.60), "behavior": "summon",
         "gold": 16, "min_floor": 2, "weight": 9,
     },
     "tank": {
-        "name": "重甲兵", "hp": 120.0, "speed": 56.0, "radius": 22.0, "dmg": 15.0,
+        "name": "重甲兵", "hp": 135.0, "speed": 56.0, "radius": 22.0, "dmg": 17.0,
         "color": Color(0.60, 0.62, 0.72), "behavior": "tank",
         "gold": 18, "min_floor": 2, "weight": 12,
         "armor": 0.15,
@@ -336,11 +484,11 @@ const AFFIXES := {
 #  首领
 # ============================================================
 const BOSSES := {
-    1: {"name": "巨像守卫", "hp": 620.0, "radius": 40.0, "gold": 90,
+    1: {"name": "巨像守卫", "hp": 820.0, "radius": 40.0, "gold": 110,
         "color": Color(0.95, 0.35, 0.45)},
-    2: {"name": "熔火双子", "hp": 1050.0, "radius": 38.0, "gold": 120,
+    2: {"name": "熔火双子", "hp": 1380.0, "radius": 38.0, "gold": 155,
         "color": Color(1.00, 0.52, 0.25)},
-    3: {"name": "深渊之眼", "hp": 1700.0, "radius": 46.0, "gold": 200,
+    3: {"name": "深渊之眼", "hp": 2300.0, "radius": 46.0, "gold": 250,
         "color": Color(0.70, 0.35, 1.00)},
 }
 
@@ -390,6 +538,32 @@ const SET_NAMES := {
     "mobility": "机动共鸣：移速 +8%",
     "special": "特化共鸣：能量 +25 并充满",
 }
+
+# v14：楼层词缀。每层开局抽一条，把“这一层”变成有性格的关卡而不是纯数值堆叠
+# 字段：enemy_dmg / gold / drop / enemy_hp / enemy_speed / energy 都是乘算倍率
+const FLOOR_MODS := [
+    {"id": "calm", "name": "死寂", "desc": "敌人伤害 -12%　金币 -15%",
+        "color": Color(0.62, 0.72, 0.92), "enemy_dmg": 0.88, "gold": 0.85,
+        "drop": 1.0, "enemy_hp": 1.0, "enemy_speed": 1.0, "energy": 1.0, "chest_epic": false},
+    {"id": "blood", "name": "血月", "desc": "敌人伤害 +22%　金币 +35%",
+        "color": Color(1.00, 0.40, 0.40), "enemy_dmg": 1.22, "gold": 1.35,
+        "drop": 1.0, "enemy_hp": 1.0, "enemy_speed": 1.0, "energy": 1.0, "chest_epic": false},
+    {"id": "swift", "name": "疾风", "desc": "敌人移速 +15%　掉落 +15%",
+        "color": Color(0.52, 0.90, 1.00), "enemy_dmg": 1.0, "gold": 1.0,
+        "drop": 1.15, "enemy_hp": 1.0, "enemy_speed": 1.15, "energy": 1.0, "chest_epic": false},
+    {"id": "bounty", "name": "悬赏", "desc": "金币 +55%　敌人血量 +15%",
+        "color": Color(1.00, 0.84, 0.42), "enemy_dmg": 1.0, "gold": 1.55,
+        "drop": 1.0, "enemy_hp": 1.15, "enemy_speed": 1.0, "energy": 1.0, "chest_epic": false},
+    {"id": "famine", "name": "荒芜", "desc": "掉落 -45%　宝箱必出史诗以上",
+        "color": Color(0.66, 0.58, 0.44), "enemy_dmg": 1.0, "gold": 1.0,
+        "drop": 0.55, "enemy_hp": 1.0, "enemy_speed": 1.0, "energy": 1.0, "chest_epic": true},
+    {"id": "arcane", "name": "奥能潮汐", "desc": "能量回复 +70%　敌人血量 +10%",
+        "color": Color(0.72, 0.56, 1.00), "enemy_dmg": 1.0, "gold": 1.0,
+        "drop": 1.0, "enemy_hp": 1.10, "enemy_speed": 1.0, "energy": 1.70, "chest_epic": false},
+    {"id": "hunt", "name": "猎杀", "desc": "敌人伤害 +8%　移速 +10%　金币 +45%",
+        "color": Color(1.00, 0.62, 0.30), "enemy_dmg": 1.08, "gold": 1.45,
+        "drop": 1.0, "enemy_hp": 1.0, "enemy_speed": 1.10, "energy": 1.0, "chest_epic": false},
+]
 
 
 static func upgrade_tag(id: String) -> String:

@@ -2,6 +2,9 @@ extends CharacterBody2D
 ## 敌人：八种行为 + 精英变体。
 ## behavior 决定移动与攻击方式，全部在 _physics_process 里分支。
 
+## 命中判定比立绘略大一圈：弹幕擦边也能打中，手感更宽容
+const HITBOX_SCALE := 1.22
+
 var game = null
 var player = null
 
@@ -13,6 +16,7 @@ var max_hp := 30.0
 var hp := 30.0
 var speed := 95.0
 var radius := 14.0
+var hit_radius := 17.0      # 可被子弹 / 冲锋命中的实际体积，跟随 radius 一起放大
 var touch_damage := 7.0
 var gold := 6
 var body_color := Color(0.88, 0.35, 0.35)
@@ -24,6 +28,10 @@ var wobble := 0.0
 var charge_state := 0
 var charge_timer := 0.0
 var charge_dir := Vector2.ZERO
+var charge_chain := 0
+var burst_left := 0
+var burst_timer := 0.0
+var anim_phase := 0.0
 var fuse := 0.0
 var summon_cd := 5.0
 var orbit_angle := 0.0
@@ -37,7 +45,7 @@ var flank := 1.0         # ±1，决定这只怪绕玩家哪一侧，避免全�
 var ward_cd := 3.0
 var hex_cd := 4.0
 var hex_charge := 0.0
-var hex_r := 180.0
+var hex_r := 210.0
 
 # ---- v7：贴图 / 词缀 / 元素状态 ----
 var art_id := ""
@@ -55,6 +63,8 @@ var poison_tick := 0.0
 var freeze_t := 0.0
 var ice_vuln := 0.0
 var shock_flash := 0.0
+# v14：元素反应冷却，防止同一帧被多段弹幕连锁刷屏
+var react_cd := 0.0
 
 
 func _ready() -> void:
@@ -98,7 +108,9 @@ func setup(k: String, is_elite := false) -> void:
     hex_cd = randf_range(2.6, 4.4)
 
     var shape := CircleShape2D.new()
-    shape.radius = radius * 1.12
+    # v12：判定体积统一走 hit_radius（精英的 ×1.25 体型已经算进 radius 里）
+    hit_radius = radius * HITBOX_SCALE
+    shape.radius = hit_radius
     $CollisionShape2D.shape = shape
 
 
@@ -130,6 +142,8 @@ func _physics_process(delta: float) -> void:
     touch_cd = maxf(0.0, touch_cd - delta)
     atk_cd = maxf(0.0, atk_cd - delta)
     wobble += delta * 6.0
+    # 序列帧相位：走得越快蠕动越快，站着也在缓慢呼吸
+    anim_phase += delta * (3.0 + velocity.length() / 40.0)
     _tick_status(delta)
     if dead:
         return
@@ -145,7 +159,7 @@ func _physics_process(delta: float) -> void:
 
     match behavior:
         "ranged":
-            velocity = _do_ranged(dir, dist)
+            velocity = _do_ranged(delta, dir, dist)
         "charge":
             velocity = _do_charge(delta, dir, dist)
         "explode":
@@ -190,6 +204,7 @@ func _flank(dir: Vector2, dist: float) -> Vector2:
 
 func _tick_status(delta: float) -> void:
     shock_flash = maxf(0.0, shock_flash - delta * 5.0)
+    react_cd = maxf(0.0, react_cd - delta)
 
     if regen_rate > 0.0 and hp > 0.0 and hp < max_hp:
         hp = minf(max_hp, hp + max_hp * regen_rate * delta)
@@ -227,6 +242,7 @@ func _dot(amount: float, col: Color) -> void:
 func apply_element(el: String, power: float, st: Dictionary) -> void:
     if dead or el == "":
         return
+    _try_reaction(el, power)
     match el:
         "fire":
             burn_t = maxf(burn_t, 3.2)
@@ -253,6 +269,68 @@ func apply_element(el: String, power: float, st: Dictionary) -> void:
                 game.fx.spark(position, Color(0.75, 0.90, 1.0), 4, 180.0)
 
 
+## v14：元素反应。火冰融化、火毒爆燃、冰电超导、毒电腐蚀，各自消耗旧状态
+func _try_reaction(el: String, power: float) -> void:
+    if react_cd > 0.0 or dead:
+        return
+    var kind := ""
+    if (el == "fire" and freeze_t > 0.0) or (el == "ice" and burn_t > 0.0):
+        kind = "melt"
+    elif (el == "fire" and poison_t > 0.0) or (el == "poison" and burn_t > 0.0):
+        kind = "blast"
+    elif (el == "ice" and shock_flash > 0.05) or (el == "shock" and freeze_t > 0.0):
+        kind = "super"
+    elif (el == "shock" and poison_t > 0.0) or (el == "poison" and shock_flash > 0.05):
+        kind = "corrode"
+    if kind == "":
+        return
+    react_cd = 0.45
+
+    match kind:
+        "melt":
+            # 火 × 冰：融掉两层状态，补一记单体爆发
+            burn_t = 0.0
+            freeze_t = 0.0
+            if game != null:
+                game.on_reaction("融化", position + Vector2(0, -radius * 0.45),
+                        Color(1.0, 0.66, 0.42), 1.0)
+            take_damage(26.0 + power * 0.6, Vector2.ZERO)
+        "blast":
+            # 火 × 毒：以目标为圆心的爆燃，清一片小怪
+            burn_t = 0.0
+            if game != null:
+                game.on_reaction("爆燃", position, Color(1.0, 0.52, 0.24), 1.35)
+                game.fx.glow(position, Color(1.0, 0.55, 0.22), 110.0, 0.30)
+            for e in get_tree().get_nodes_in_group("enemy"):
+                if e == self or not is_instance_valid(e) or bool(e.get("dead")):
+                    continue
+                if e.position.distance_to(position) < 88.0:
+                    e.take_damage(22.0 + power * 0.30, (e.position - position).normalized())
+            take_damage(18.0 + power * 0.25, Vector2.ZERO)
+        "super":
+            # 冰 × 电：冻结 + 感电，向周围一圈传导
+            freeze_t = maxf(freeze_t, 1.0)
+            shock_flash = 1.0
+            if game != null:
+                game.on_reaction("超导", position, Color(0.62, 0.84, 1.0), 1.15)
+            for e in get_tree().get_nodes_in_group("enemy"):
+                if e == self or not is_instance_valid(e) or bool(e.get("dead")):
+                    continue
+                if e.position.distance_to(position) < 104.0:
+                    e.freeze_t = maxf(e.freeze_t, 0.9)
+                    e.shock_flash = 1.0
+            take_damage(14.0 + power * 0.20, Vector2.ZERO)
+        "corrode":
+            # 毒 × 电：毒层 +2，并立刻结算一次
+            poison_stacks = mini(6, poison_stacks + 2)
+            poison_t = maxf(poison_t, 4.0)
+            poison_tick = minf(poison_tick, 0.1)
+            if game != null:
+                game.on_reaction("腐蚀", position + Vector2(0, -radius * 0.4),
+                        Color(0.66, 0.95, 0.42), 0.95)
+            _dot(4.0 * float(poison_stacks), Color(0.66, 0.96, 0.45))
+
+
 ## 结盾者：站在中距离，周期性给周围同伴套 30 点护盾
 func _do_ward(delta: float, dir: Vector2, dist: float) -> Vector2:
     var v := Vector2.ZERO
@@ -270,18 +348,18 @@ func _do_ward(delta: float, dir: Vector2, dist: float) -> Vector2:
         for e in get_tree().get_nodes_in_group("enemy"):
             if e == self or not is_instance_valid(e):
                 continue
-            if position.distance_to(e.position) > 210.0:
+            if position.distance_to(e.position) > 230.0:
                 continue
-            if float(e.shield) >= 45.0:
+            if float(e.shield) >= 55.0:
                 continue
-            e.shield = minf(60.0, float(e.shield) + 30.0)
+            e.shield = minf(75.0, float(e.shield) + 40.0)
             game.fx.ring(e.position, Color(0.45, 0.82, 0.98), e.radius + 13.0, 0.34)
             granted += 1
             if granted >= 3:
                 break
         if granted > 0:
             game.play_sfx("ui")
-            game.fx.ring(position, Color(0.45, 0.82, 0.98), 210.0, 0.42)
+            game.fx.ring(position, Color(0.45, 0.82, 0.98), 230.0, 0.42)
     return v
 
 
@@ -314,10 +392,11 @@ func _hex_burst() -> void:
     game.play_sfx("skill")
     game.shake(4.0)
     if position.distance_to(player.position) < hex_r:
-        player.apply_slow(3.0, 0.6)
+        player.apply_slow(3.4, 0.6)
 
 
-func _do_ranged(dir: Vector2, dist: float) -> Vector2:
+## 射手：三连发点射。站定输出，逼玩家在弹道之间找空隙，而不是站着对射
+func _do_ranged(delta: float, dir: Vector2, dist: float) -> Vector2:
     var v := Vector2.ZERO
     if dist > 320.0:
         v = dir * speed
@@ -325,18 +404,30 @@ func _do_ranged(dir: Vector2, dist: float) -> Vector2:
         v = -dir * speed
     else:
         v = dir.orthogonal() * speed * 0.7 * flank
+
+    if burst_left > 0:
+        burst_timer -= delta
+        if burst_timer <= 0.0:
+            burst_timer = 0.13
+            burst_left -= 1
+            _shoot(dir, 470.0, touch_damage * 0.8, 5.0, body_color)
+        return v * 0.35
+
     if atk_cd <= 0.0:
-        _shoot(dir, 430.0, touch_damage * 0.8, 5.0, body_color)
-        atk_cd = 1.5
+        burst_left = 3
+        burst_timer = 0.0
+        atk_cd = 2.1
     return v
 
 
+## 冲锋兵：蓄力后冲撞；冲完还有四成概率立刻接第二段，逼玩家别原地回头
 func _do_charge(delta: float, dir: Vector2, dist: float) -> Vector2:
     if charge_state == 0:
         if atk_cd <= 0.0 and dist < 340.0:
             charge_state = 1
-            charge_timer = 0.55
+            charge_timer = 0.50
             charge_dir = dir
+            charge_chain = 0
         return dir * speed
     elif charge_state == 1:
         charge_timer -= delta
@@ -348,10 +439,16 @@ func _do_charge(delta: float, dir: Vector2, dist: float) -> Vector2:
         charge_timer -= delta
         if charge_timer <= 0.0:
             charge_state = 0
-            atk_cd = 1.6
-        return charge_dir * 460.0
+            atk_cd = 1.3
+            if charge_chain < 1 and dist < 400.0 and randf() < 0.42:
+                charge_chain += 1
+                charge_state = 1
+                charge_timer = 0.32
+                charge_dir = dir
+        return charge_dir * 500.0
 
 
+## 自爆虫：贴脸后引爆范围更大，并在原地留下一滩腐蚀液
 func _do_explode(delta: float, dir: Vector2, dist: float) -> Vector2:
     if fuse > 0.0:
         fuse -= delta
@@ -359,7 +456,7 @@ func _do_explode(delta: float, dir: Vector2, dist: float) -> Vector2:
             _detonate()
         return Vector2.ZERO
     if dist < 64.0:
-        fuse = 0.6
+        fuse = 0.55
         return Vector2.ZERO
     return dir * speed
 
@@ -370,8 +467,8 @@ func _do_snipe(delta: float, dir: Vector2, dist: float) -> Vector2:
         telegraph -= delta
         telegraph_dir = dir
         if telegraph <= 0.0:
-            _shoot(telegraph_dir, 900.0, touch_damage * 1.2, 4.0, Color(0.8, 0.95, 1.0))
-            atk_cd = 2.2
+            _shoot(telegraph_dir, 960.0, touch_damage * 1.2, 4.0, Color(0.8, 0.95, 1.0))
+            atk_cd = 2.0
         return Vector2.ZERO
     if dist < 380.0:
         v = -dir * speed
@@ -380,23 +477,26 @@ func _do_snipe(delta: float, dir: Vector2, dist: float) -> Vector2:
     else:
         v = dir.orthogonal() * speed * 0.5
     if atk_cd <= 0.0:
-        telegraph = 0.85
+        telegraph = 0.72
     return v
 
 
+## 游走者：绕圈时放环形弹幕，三层起变八向
 func _do_orbit(delta: float, dir: Vector2, dist: float) -> Vector2:
     orbit_angle += delta * 1.4
     var target_r := 250.0
     var desired: Vector2 = player.position + Vector2(cos(orbit_angle), sin(orbit_angle)) * target_r
     var v := (desired - position).normalized() * speed
     if atk_cd <= 0.0:
-        for i in 6:
-            var a: float = TAU * float(i) / 6.0 + orbit_angle
-            _shoot(Vector2(cos(a), sin(a)), 330.0, touch_damage * 0.7, 5.0, body_color)
-        atk_cd = 2.6
+        var n := 8 if game.floor_index >= 3 else 6
+        for i in n:
+            var a: float = TAU * float(i) / float(n) + orbit_angle
+            _shoot(Vector2(cos(a), sin(a)), 360.0, touch_damage * 0.7, 5.0, body_color)
+        atk_cd = 2.4
     return v
 
 
+## 召唤者：按层数混编召唤，越往下召的越难缠
 func _do_summon(delta: float, dir: Vector2, dist: float) -> Vector2:
     var v := Vector2.ZERO
     if dist < 300.0:
@@ -407,17 +507,24 @@ func _do_summon(delta: float, dir: Vector2, dist: float) -> Vector2:
         v = dir.orthogonal() * speed * 0.6
     summon_cd -= delta
     if summon_cd <= 0.0:
-        summon_cd = 6.0
+        summon_cd = 5.2
         if game.count_enemies() < 14:
-            game.spawn_enemy("slime", position + Vector2(randf_range(-50, 50), randf_range(-50, 50)))
+            var pool := ["slime", "slime", "rusher"]
+            if game.floor_index >= 2:
+                pool.append("bomber")
+            if game.floor_index >= 3:
+                pool.append("hexer")
+            var kind: String = pool[randi() % pool.size()]
+            game.spawn_enemy(kind, position + Vector2(randf_range(-50, 50), randf_range(-50, 50)))
             game.fx.ring(position, body_color, 60.0, 0.35)
     return v
 
 
-func _shoot(dir: Vector2, spd: float, dmg: float, rad: float, col: Color) -> void:
+func _shoot(dir: Vector2, spd: float, dmg: float, rad: float, col: Color, wid := "") -> void:
     var s := {
         "speed": spd, "radius": rad, "color": col,
         "pierce": 0, "behavior": "normal", "life": 2.0,
+        "wid": wid if wid != "" else kind,
     }
     game.spawn_bullet(position + dir * (radius + 8.0), dir, s, false, dmg, false)
 
@@ -426,13 +533,15 @@ func _detonate() -> void:
     if dead:
         return
     dead = true
-    game.fx.ring(position, Color(1.0, 0.8, 0.3), 95.0, 0.4)
+    game.fx.ring(position, Color(1.0, 0.8, 0.3), 112.0, 0.4)
     game.fx.burst(position, Color(1.0, 0.7, 0.25), 22, 340.0, 3.5)
     game.shake(10.0)
     game.hitstop(0.05)
     game.play_sfx("explode")
-    if position.distance_to(player.position) < 95.0:
+    if position.distance_to(player.position) < 112.0:
         player.take_damage(touch_damage, (player.position - position).normalized())
+    # 腐蚀液：炸完原地留一滩，敌我都吃，别在尸体边上站着
+    game.spawn_zone("poison", position, 62.0, 3.2, Color(0.85, 0.92, 0.30))
     game.on_enemy_killed(self, false)
     queue_free()
 
@@ -487,6 +596,8 @@ func take_damage(amount: float, dir: Vector2 = Vector2.ZERO) -> void:
             return
     hp -= amount
     flash = 1.0
+    if game != null:
+        game.damage_dealt += amount
     if dir != Vector2.ZERO:
         position += dir * (3.0 if behavior == "tank" else 5.0)
     if hp <= 0.0:
@@ -559,8 +670,13 @@ func _draw() -> void:
     var flip := false
     if player != null:
         flip = player.position.x < position.x
-    if not GameArt.blit_flip(self, art_id, Vector2.ZERO, radius * 3.4, col, flip):
-        _draw_fallback(col)
+    var size := maxf(radius * 4.0, 74.0)
+    var frame_n := int(anim_phase) % 4
+    if charge_state == 1 or fuse > 0.0 or telegraph > 0.0:
+        frame_n = 1          # 蓄力 / 自爆 / 瞄准：统一用压扁帧当“前摇”
+    if not GameArt.blit_frame(self, art_id, "f", frame_n, Vector2.ZERO, size, col, flip):
+        if not GameArt.blit_flip(self, art_id, Vector2.ZERO, size, col, flip):
+            _draw_fallback(col)
 
     # ---- 状态光环 ----
     if burn_t > 0.0:

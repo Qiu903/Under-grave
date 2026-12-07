@@ -120,6 +120,27 @@ func _draw_floor(r: Rect2, type: String) -> void:
         var pulse: float = 0.06 + 0.03 * sin(t * 2.0)
         draw_rect(r.grow(-6.0), Color(1.0, 0.25, 0.30, pulse), false, 6.0)
 
+    # v13 新房间：挑战房血色符文阵、陷阱房暗红警示边、休息房一圈暖绿
+    if type == "challenge":
+        var cc: Vector2 = r.get_center()
+        draw_arc(cc, 168.0, -t * 0.22, -t * 0.22 + TAU, 56, Color(1.0, 0.30, 0.30, 0.13), 3.0, true)
+        draw_arc(cc, 146.0, t * 0.30, t * 0.30 + TAU, 48, Color(1.0, 0.42, 0.34, 0.09), 2.0, true)
+        for i in 8:
+            var a := TAU * float(i) / 8.0 + t * 0.22
+            var p1 := cc + Vector2(cos(a), sin(a)) * 150.0
+            var p2 := cc + Vector2(cos(a), sin(a)) * 168.0
+            draw_line(p1, p2, Color(1.0, 0.36, 0.34, 0.16), 3.0, true)
+    elif type == "trap":
+        draw_rect(r.grow(-4.0), Color(0.92, 0.26, 0.22, 0.10 + 0.03 * sin(t * 3.0)), false, 5.0)
+        for i in 6:
+            var x: float = r.position.x + 20.0 + float(i) * (r.size.x - 40.0) / 5.0
+            draw_line(Vector2(x, r.position.y + 6.0), Vector2(x + 22.0, r.position.y + 22.0),
+                    Color(0.9, 0.3, 0.25, 0.10), 3.0, true)
+    elif type == "rest":
+        var rc: Vector2 = r.get_center()
+        draw_circle(rc + Vector2(0, 20), 150.0, Color(0.30, 0.85, 0.66, 0.030 + 0.012 * sin(t * 1.4)))
+        draw_arc(rc, 118.0, 0.0, TAU, 48, Color(0.42, 1.0, 0.78, 0.07), 3.0, true)
+
 
 ## 起始房的入口：三级台阶 + 石门框，让“从门口走进来”在视觉上成立
 func _draw_entrance(r: Rect2) -> void:
@@ -203,6 +224,41 @@ func _draw_walls(r: Rect2, data: Dictionary) -> void:
     else:
         _wall_seg(Rect2(r.end.x, r.position.y - th, th, r.size.y + th * 2.0), Vector2.LEFT)
 
+    _draw_sconces(r)
+
+
+## 墙上的火把：给空房间一点温度和光源锚点
+func _draw_sconces(r: Rect2) -> void:
+    for i in 2:
+        var x: float = r.get_center().x - 160.0 if i == 0 else r.get_center().x + 160.0
+        var p := Vector2(x, r.position.y + 3.0)
+        # 光晕（用软边贴图，避免硬边圆盘）
+        var pulse := 0.10 + 0.03 * sin(t * 7.0 + float(i) * 2.1)
+        var gtex := GameArt.tex("fx_glow")
+        if gtex != null:
+            draw_texture_rect(gtex, Rect2(p.x - 100.0, p.y - 120.0, 200.0, 200.0), false,
+                    Color(1.0, 0.56, 0.22, pulse))
+            draw_texture_rect(gtex, Rect2(p.x - 46.0, p.y - 66.0, 92.0, 92.0), false,
+                    Color(1.0, 0.74, 0.34, pulse * 0.8))
+        else:
+            draw_circle(p + Vector2(0, -18), 86.0, Color(1.0, 0.62, 0.26, pulse * 0.26))
+            draw_circle(p + Vector2(0, -16), 42.0, Color(1.0, 0.72, 0.34, pulse * 0.22))
+        draw_rect(Rect2(p.x - 7.0, p.y - 10.0, 14.0, 4.0), Color(0.16, 0.17, 0.22))
+        draw_rect(Rect2(p.x - 2.0, p.y - 10.0, 4.0, 12.0), Color(0.22, 0.23, 0.29))
+        draw_rect(Rect2(p.x - 9.0, p.y - 12.0, 18.0, 3.0), Color(0.38, 0.33, 0.28))
+        # 火焰
+        var h: float = 16.0 + 3.0 * sin(t * 11.0 + float(i) * 1.7)
+        draw_colored_polygon(PackedVector2Array([
+            p + Vector2(-6, -12), p + Vector2(-3, -12 - h * 0.55),
+            p + Vector2(0, -12 - h), p + Vector2(2, -12 - h * 0.62),
+            p + Vector2(6, -12),
+        ]), Color(1.0, 0.46, 0.16, 0.90))
+        draw_colored_polygon(PackedVector2Array([
+            p + Vector2(-3, -12), p + Vector2(0, -12 - h * 0.62),
+            p + Vector2(2, -12 - h * 0.40), p + Vector2(3, -12),
+        ]), Color(1.0, 0.86, 0.44))
+        draw_circle(p + Vector2(0, -13), 2.4, Color(1.0, 0.96, 0.78))
+
 
 func _wall_seg(rect: Rect2, inward: Vector2) -> void:
     if rect.size.x <= 0.5 or rect.size.y <= 0.5:
@@ -279,8 +335,32 @@ func _draw_items(data: Dictionary) -> void:
             _draw_chest(pos)
         elif kind == "altar_blood" or kind == "altar_gold":
             _draw_altar_offer(pos, kind)
+        elif kind == "spring":
+            _draw_spring(pos)
         else:
             _draw_shop_slot(pos, item)
+
+
+## v13 休息房：一口冒着光的泉水，踩上去会想按 E
+func _draw_spring(pos: Vector2) -> void:
+    var pulse: float = 0.5 + 0.5 * sin(t * 2.2)
+    draw_circle(pos + Vector2(0, 16), 64.0, Color(0, 0, 0, 0.28))
+    draw_circle(pos + Vector2(0, 8), 54.0, Color(0.10, 0.22, 0.28))
+    draw_circle(pos + Vector2(0, 8), 46.0, Color(0.16, 0.44, 0.54))
+    draw_circle(pos + Vector2(0, 6), 38.0, Color(0.34, 0.78, 0.86, 0.45 + 0.15 * pulse))
+    for i in 3:
+        var rr: float = 12.0 + float(i) * 11.0 + fmod(t * 10.0, 9.0)
+        draw_arc(pos + Vector2(0, 8), rr, 0.0, TAU, 32,
+                Color(0.72, 1.0, 0.94, 0.28 - float(i) * 0.06), 1.5, true)
+    # 中央光柱：一眼能从门里看到“这里能回血”
+    draw_rect(Rect2(pos.x - 11.0, pos.y - 66.0, 22.0, 72.0),
+            Color(0.50, 1.0, 0.82, 0.08 + 0.05 * pulse))
+    draw_circle(pos + Vector2(0, -4), 5.0, Color(1, 1, 1, 0.75))
+    if font != null:
+        draw_string(font, Vector2(pos.x - 90, pos.y + 84), "恢复泉水",
+                HORIZONTAL_ALIGNMENT_CENTER, 180, 16, Color(0.68, 1.0, 0.86))
+        draw_string(font, Vector2(pos.x - 110, pos.y + 104), "生命 +30%　能量 / 体力回满",
+                HORIZONTAL_ALIGNMENT_CENTER, 220, 12, Color(0.52, 0.82, 0.74))
 
 
 func _draw_chest(pos: Vector2) -> void:
@@ -370,7 +450,7 @@ func _draw_shop_slot(pos: Vector2, item: Dictionary) -> void:
     var ip := pos + Vector2(0, -14 + bob2)
     draw_circle(ip, 30.0, Color(ic.r, ic.g, ic.b, 0.12))
 
-    if kind == "weapon" and GameArt.blit_rect(self, "weapon_" + wid, ip, Vector2(58, 29)):
+    if kind == "weapon" and GameArt.blit_rect(self, "weapon_" + wid, ip, Vector2(64, 32)):
         # 武器皮肤直接上台：看形状就知道是哪把枪
         draw_arc(ip, 31.0, 0.0, TAU, 32, Color(ic.r, ic.g, ic.b, 0.55), 1.5, true)
     else:

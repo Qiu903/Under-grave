@@ -1,10 +1,11 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://scripts/game.gd" id="1_game"]
 [ext_resource type="Script" path="res://scripts/room_view.gd" id="2_view"]
 [ext_resource type="Script" path="res://scripts/fx.gd" id="3_fx"]
 [ext_resource type="Script" path="res://scripts/hud.gd" id="4_hud"]
 [ext_resource type="Script" path="res://scripts/minimap.gd" id="5_map"]
+[ext_resource type="Script" path="res://scripts/cursor.gd" id="6_cursor"]
 
 [node name="Main" type="Node2D"]
 script = ExtResource("1_game")
@@ -42,3 +43,12 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 script = ExtResource("5_map")
+
+[node name="Cursor" type="Control" parent="HUD"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("6_cursor")

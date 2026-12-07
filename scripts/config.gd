@@ -41,4 +41,7 @@ const ROOM_TINT := {
     "shop": Color(0.090, 0.140, 0.140),
     "altar": Color(0.150, 0.100, 0.115),
     "boss": Color(0.170, 0.080, 0.100),
+    "challenge": Color(0.175, 0.085, 0.110),
+    "trap": Color(0.160, 0.085, 0.080),
+    "rest": Color(0.085, 0.145, 0.130),
 }

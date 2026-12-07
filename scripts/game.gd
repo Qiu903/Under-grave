@@ -7,6 +7,8 @@ const BOSS_SCENE := preload("res://scenes/boss.tscn")
 const BULLET_SCENE := preload("res://scenes/bullet.tscn")
 const PICKUP_SCENE := preload("res://scenes/pickup.tscn")
 const BARREL_SCENE := preload("res://scenes/barrel.tscn")
+const ZONE_SCRIPT := preload("res://scripts/zone.gd")
+const TRAP_SCRIPT := preload("res://scripts/spike_trap.gd")
 const DUNGEON_SCRIPT := preload("res://scripts/dungeon.gd")
 
 const SFX := {
@@ -52,10 +54,18 @@ var enemies_left := 0
 var kills_since_upgrade := 0
 var combo := 0
 var combo_timer := 0.0
+var best_combo := 0
 var upgrade_options: Array = []
 var hovered_card := -1
 var hovered_char := -1
 var chosen_char: Dictionary = {}
+
+# ---- v14：元素反应 / 楼层词缀 / 本局统计 ----
+var reactions := 0
+var damage_dealt := 0.0
+var damage_taken := 0.0
+var rooms_cleared := 0
+var floor_mod: Dictionary = {}
 
 var best_floor := 0
 var best_kills := 0
@@ -101,6 +111,9 @@ func _ready() -> void:
     room_view.game = self
     hud.game = self
     minimap.game = self
+    var cur := get_node_or_null("HUD/Cursor")
+    if cur != null:
+        cur.game = self
 
     state = "menu"
     _play_music("dungeon")
@@ -202,10 +215,13 @@ func perfect_dodge() -> void:
     shake(3.5)
     if player != null:
         player.add_energy(18.0)
+        # v13：完美闪避同时补一点点护盾，让“贴着弹幕擦过去”成为可循环的防守收益
+        player.add_shield(9.0)
         fx.ring(player.global_position, Color(0.55, 0.95, 1.0), 96.0, 0.36)
+        fx.ring(player.global_position, Color(0.62, 0.82, 1.0), 64.0, 0.26, 2.0)
         fx.burst(player.global_position, Color(0.65, 0.95, 1.0), 12, 220.0, 2.2)
         fx.spark(player.global_position, Color(0.70, 0.96, 1.0), 10, 260.0)
-    hint_msg("完美闪避　＋18 能量", 1.1)
+    hint_msg("完美闪避　＋18 能量　＋9 护盾", 1.2)
 
 
 ## 护盾被击碎：向四周爆一圈冲击，把贴脸的怪推开一点
@@ -388,6 +404,8 @@ func _check_items(_delta: float) -> void:
         _iact_node = null
         if str(item["kind"]) == "chest":
             interact_text = "开启宝箱"
+        elif str(item["kind"]) == "spring":
+            interact_text = "饮用泉水：生命 +30%　能量 / 体力回满"
         elif str(item["kind"]) == "altar_blood":
             interact_text = "血祭：生命上限 -25%　→　伤害 +18%"
         elif str(item["kind"]) == "altar_gold":
@@ -425,12 +443,30 @@ func _use_item(data: Dictionary, item: Dictionary) -> void:
         _altar_gold(item)
         return
 
+    # v13 休息房：一口泉水，回血三成、能量与体力拉满，只能用一次
+    if kind == "spring":
+        item["taken"] = true
+        play_sfx("levelup")
+        var heal_amt: float = float(player.max_hp) * 0.30
+        player.heal(heal_amt)
+        player.energy = player.max_energy
+        player.stamina = player.max_stamina
+        player.add_shield(15.0)
+        fx.text(item["pos"], heal_amt, false)
+        fx.ring(item["pos"], Color(0.45, 0.95, 0.75), 130.0, 0.6)
+        fx.burst(item["pos"], Color(0.55, 1.0, 0.85), 26, 230.0, 3.0)
+        hint_msg("泉水：生命 +%d　能量 / 体力回满" % int(heal_amt), 2.2)
+        return
+
     if kind == "chest":
         item["taken"] = true
         play_sfx("pickup")
         fx.burst(item["pos"], Color(1.0, 0.85, 0.35), 28, 260.0, 3.0)
         fx.ring(item["pos"], Color(1.0, 0.85, 0.35), 50.0, 0.5)
         var wid := str(data.get("chest_weapon", "smg"))
+        if bool(floor_mod.get("chest_epic", false)):
+            # 荒芜：补给少，但宝箱兜底，必出一把史诗以上
+            wid = _roll_epic_weapon()
         _spawn_pickup("weapon", item["pos"], wid)
         gold += 12
         hint_msg("宝箱：%s　＋12 金币" % _wname(wid), 2.6)
@@ -511,6 +547,17 @@ func _pickup_label(p) -> String:
         var w: Dictionary = GameData.WEAPONS.get(str(p.weapon_id), {})
         var rid := str(w.get("rarity", "common"))
         return "%s（%s）" % [str(w.get("name", "?")), str(GameData.RARITY_NAME.get(rid, ""))]
+    match str(p.kind):
+        "energy":
+            return "能量 +%d" % int(p.amount)
+        "shield":
+            return "护盾 +%d" % int(p.amount)
+        "stamina":
+            return "体力 +%d" % int(p.amount)
+        "gold":
+            return "金币 +%d" % int(p.amount)
+        "buff":
+            return "临时增益"
     return "治疗 +%d" % int(p.amount)
 
 
@@ -528,6 +575,8 @@ func _item_label(item: Dictionary) -> String:
             return "血祭"
         "altar_gold":
             return "祭坛馈赠"
+        "spring":
+            return "恢复泉水"
     return "?"
 
 
@@ -580,6 +629,12 @@ func start_run(idx: int) -> void:
     kills_since_upgrade = 0
     combo = 0
     combo_timer = 0.0
+    best_combo = 0
+    reactions = 0
+    damage_dealt = 0.0
+    damage_taken = 0.0
+    rooms_cleared = 0
+    floor_mod = {}
     upgrade_options = []
     _pending_upgrade = false
     _dead_handled = false
@@ -601,6 +656,7 @@ func start_run(idx: int) -> void:
 
 func _start_floor(index: int, carry: bool) -> void:
     floor_index = index
+    floor_mod = _roll_floor_mod(index)
     _clear_entities()
     dungeon = DUNGEON_SCRIPT.new()
     dungeon.generate(index)
@@ -609,7 +665,28 @@ func _start_floor(index: int, carry: bool) -> void:
     fade = 1.0
     if carry:
         player.heal(30.0)
-        hint_msg("第 %d 层　·　恢复 30 生命" % index, 2.4)
+        hint_msg("第 %d 层　·　%s　·　恢复 30 生命" % [index, str(floor_mod.get("name", ""))], 2.8)
+    else:
+        hint_msg("第 %d 层　·　%s" % [index, str(floor_mod.get("name", ""))], 2.4)
+
+
+## v14：楼层词缀。第一层固定“死寂”让开局稳，第三层起不再给纯福利词缀
+func _roll_floor_mod(index: int) -> Dictionary:
+    if index <= 1:
+        return GameData.FLOOR_MODS[0]
+    var pool: Array = []
+    for m in GameData.FLOOR_MODS:
+        if str(m["id"]) == "calm" and index >= 3:
+            continue
+        pool.append(m)
+    return pool[randi() % pool.size()]
+
+
+## 词缀倍率读取：没有词缀时按 base 返回，所有乘算点都走这里
+func mod_v(key: String, base := 1.0) -> float:
+    if floor_mod.is_empty():
+        return base
+    return base * float(floor_mod.get(key, 1.0))
 
 
 func _enter_room(cell: Vector2i, from_dir: Vector2i, carry := false) -> void:
@@ -622,6 +699,7 @@ func _enter_room(cell: Vector2i, from_dir: Vector2i, carry := false) -> void:
     _clear_entities()
     _build_walls(bool(data["cleared"]))
     _spawn_barrels(data)
+    _spawn_traps(data)
     _place_player(from_dir, carry)
 
     if not bool(data["visited"]):
@@ -841,6 +919,9 @@ func spawn_enemy(kind: String, pos: Vector2, elite := false) -> void:
     e.game = self
     e.player = player
     e.setup(kind, elite)
+    e.max_hp *= mod_v("enemy_hp")
+    e.hp = e.max_hp
+    e.speed *= mod_v("enemy_speed")
     if floor_index > total_floors:
         var mult: float = 1.0 + float(floor_index - total_floors) * 0.35
         e.max_hp *= mult
@@ -863,8 +944,9 @@ func on_enemy_killed(e, credit := true) -> void:
         kills_since_upgrade += 1
         combo += 1
         combo_timer = 3.0
+        best_combo = maxi(best_combo, combo)
         var g: int = int(e.get("gold"))
-        gold += maxi(0, g)
+        gold += maxi(0, int(float(g) * mod_v("gold")))
         if player != null:
             player.on_kill()
         if player != null and player.explode_on_kill > 0.0:
@@ -883,6 +965,8 @@ func on_enemy_killed(e, credit := true) -> void:
         if kills_since_upgrade >= 9 and state == "playing":
             kills_since_upgrade = 0
             _pending_upgrade = true
+        # v13：击杀掉落，续航类的补给从怪身上来，而不是全靠商店
+        _roll_drop(e)
 
     _check_clear()
 
@@ -905,7 +989,7 @@ func on_boss_killed(b) -> void:
     enemies_left = 0
     kills += 1
     var g: int = int(b.get("gold"))
-    gold += maxi(0, g)
+    gold += maxi(0, int(float(g) * mod_v("gold")))
     if player != null:
         player.on_kill()
 
@@ -928,7 +1012,60 @@ func on_boss_killed(b) -> void:
     _pending_upgrade = false
     kills_since_upgrade = 0
 
+    # 首领必掉三件补给，绕尸体摆一圈：打完大仗先给回血回蓝
+    for i in 3:
+        var a := TAU * float(i) / 3.0
+        _spawn_drop(b.position + Vector2(cos(a), sin(a)) * 64.0, true)
+
     hint_msg("首领陨落！踏入中央传送门前往下一层", 4.0)
+    rooms_cleared += 1
+
+
+## v14：元素反应统一入口。反应伤害由 enemy.gd 结算，这里只负责表现与统计
+func on_reaction(label: String, pos: Vector2, color: Color, scale := 1.0) -> void:
+    reactions += 1
+    fx.ring(pos, color, 54.0 * scale, 0.34)
+    fx.burst(pos, color, 10, 170.0 * scale, 2.4)
+    fx.label(pos + Vector2(0, -24), label, color)
+    play_sfx("hit")
+    hitstop(0.025)
+
+
+## v14：本局评级。不只看活了多久，也看打得多凶、元素玩得多花
+func run_grade() -> Dictionary:
+    var score := float(kills) * 3.0 + float(best_combo) * 6.0 + float(reactions) * 5.0 \
+            + float(rooms_cleared) * 4.0 + float(floor_index) * 40.0
+    if state == "win":
+        score += 150.0
+    var g := "C"
+    if score >= 650.0:
+        g = "S"
+    elif score >= 460.0:
+        g = "A"
+    elif score >= 300.0:
+        g = "B"
+    return {"grade": g, "score": int(score)}
+
+
+func grade_color(g: String) -> Color:
+    match g:
+        "S":
+            return Color(1.0, 0.84, 0.36)
+        "A":
+            return Color(0.52, 0.94, 0.66)
+        "B":
+            return Color(0.56, 0.80, 1.0)
+    return Color(0.68, 0.70, 0.78)
+
+
+## 荒芜词缀专用：重摇到史诗 / 传说为止
+func _roll_epic_weapon() -> String:
+    for i in 24:
+        var wid := GameData.random_weapon_id(4)
+        var rarity := str(GameData.WEAPONS.get(wid, {}).get("rarity", "common"))
+        if rarity == "epic" or rarity == "legendary":
+            return wid
+    return "starfall"
 
 
 func _check_clear() -> void:
@@ -938,14 +1075,17 @@ func _check_clear() -> void:
         return
     var data: Dictionary = dungeon.rooms[current_cell]
 
-    # 精英房：第一波清完不开门，先放第二波
+    # 精英房 / 挑战房：第一波清完不开门，先放第二波
     if bool(data.get("wave2_pending", false)):
         data["wave2_pending"] = false
         var w2: Array = data["wave2"]
         for s in w2:
             spawn_enemy(str(s["kind"]), s["pos"], bool(s.get("elite", false)))
         enemies_left = w2.size()
-        hint_msg("第二波　·　精英增援", 1.8)
+        if str(data["type"]) == "challenge":
+            hint_msg("挑战第二波　·　精英压阵", 1.8)
+        else:
+            hint_msg("第二波　·　精英增援", 1.8)
         play_sfx("boss")
         shake(7.0)
         return
@@ -954,10 +1094,23 @@ func _check_clear() -> void:
         return
 
     data["cleared"] = true
+    rooms_cleared += 1
     _build_walls(true)
     play_sfx("door")
 
     if str(data["type"]) == "boss":
+        return
+
+    # 挑战房：两波清空直接换一次强化，比普通房多一份“硬碰硬”的理由
+    if str(data["type"]) == "challenge":
+        gold += 45
+        hint_msg("挑战完成　＋45 金币　·　获得一次强化", 2.4)
+        fx.ring(player.global_position, Color(1.0, 0.62, 0.42), 120.0, 0.5)
+        _open_upgrade()
+        if state != "upgrade":
+            # 强化全满时不能让挑战房白打，折成金币
+            gold += 60
+            hint_msg("强化已满　＋60 金币", 2.4)
         return
 
     hint_msg("房间清空，门已开启", 1.6)
@@ -966,7 +1119,8 @@ func _check_clear() -> void:
 
 func _spawn_barrels(data: Dictionary) -> void:
     var gone: Array = data.get("barrels_gone", [])
-    for p in data.get("barrels", []):
+    for entry in data.get("barrels", []):
+        var p: Vector2 = entry["pos"]
         var dead := false
         for g in gone:
             if (g as Vector2).distance_to(p) < 2.0:
@@ -978,6 +1132,17 @@ func _spawn_barrels(data: Dictionary) -> void:
         b.position = p
         entities.add_child(b)
         b.game = self
+        b.setup(str(entry.get("kind", "explosive")))
+
+
+## 尖刺地刺：只负责摆位置，伤害结算在 spike_trap.gd 里
+func _spawn_traps(data: Dictionary) -> void:
+    for entry in data.get("traps", []):
+        var t = TRAP_SCRIPT.new()
+        t.position = entry["pos"]
+        entities.add_child(t)
+        t.game = self
+        t.setup(float(entry.get("phase", 0.0)))
 
 
 ## 木桶炸掉后把位置记进房间数据：再回到这间房不会原地刷新
@@ -986,11 +1151,27 @@ func on_barrel_destroyed(pos: Vector2) -> void:
         return
     var data: Dictionary = dungeon.rooms[current_cell]
     var gone: Array = data.get("barrels_gone", [])
-    for p in data.get("barrels", []):
-        if (p as Vector2).distance_to(pos) < 24.0 and not gone.has(p):
+    for entry in data.get("barrels", []):
+        var p: Vector2 = entry["pos"]
+        if p.distance_to(pos) < 24.0 and not gone.has(p):
             gone.append(p)
             break
     data["barrels_gone"] = gone
+
+
+## 容器爆裂：按属性分发。五种容器的共同点是“敌我都吃”
+func barrel_effect(kind: String, pos: Vector2) -> void:
+    match kind:
+        "ice":
+            _barrel_ice(pos)
+        "poison":
+            _barrel_poison(pos)
+        "shock":
+            _barrel_shock(pos)
+        "heal":
+            _barrel_heal(pos)
+        _:
+            barrel_explode(pos, 118.0, 45.0, 26.0)
 
 
 ## 桶炸了：范围内敌我通吃，能把整屋子怪串起来
@@ -1004,11 +1185,120 @@ func barrel_explode(pos: Vector2, radius: float, edmg: float, pdmg: float) -> vo
     for e in get_tree().get_nodes_in_group("enemy"):
         if is_instance_valid(e) and e.position.distance_to(pos) < radius:
             e.take_damage(edmg, (e.position - pos).normalized())
+    _chain_barrels(pos, radius)
+    if player != null and player.global_position.distance_to(pos) < radius:
+        player.take_damage(pdmg, (player.global_position - pos).normalized())
+
+
+## 连锁：波及范围内的其他容器
+func _chain_barrels(pos: Vector2, radius: float) -> void:
     for other in get_tree().get_nodes_in_group("barrel"):
         if is_instance_valid(other) and other.position.distance_to(pos) < radius:
             other.hit(99999.0)
+
+
+## 冰锥桶：敌人冻结、玩家被减速。逼玩家“别站在冰桶旁边开枪”
+func _barrel_ice(pos: Vector2) -> void:
+    var radius := 132.0
+    var col := Color(0.55, 0.88, 1.0)
+    fx.ring(pos, col, radius, 0.42)
+    fx.burst(pos, col, 28, 420.0, 3.4)
+    for i in 10:
+        var a := TAU * float(i) / 10.0
+        fx.spark(pos + Vector2(cos(a), sin(a)) * 30.0, Color(0.90, 0.97, 1.0), 4, 260.0,
+                Vector2(cos(a), sin(a)), 0.9)
+    play_sfx("explode")
+    shake(10.0)
+    hitstop(0.05)
+
+    var st := {"freeze": 1.0, "ice_vuln": 0.0}
+    for e in get_tree().get_nodes_in_group("enemy"):
+        if not is_instance_valid(e) or e.position.distance_to(pos) > radius:
+            continue
+        if e.has_method("apply_element"):
+            e.apply_element("ice", 20.0, st)
+        e.take_damage(14.0, (e.position - pos).normalized())
+    _chain_barrels(pos, radius)
     if player != null and player.global_position.distance_to(pos) < radius:
-        player.take_damage(pdmg, (player.global_position - pos).normalized())
+        player.take_damage(10.0, (player.global_position - pos).normalized())
+        player.apply_slow(2.2, 0.55)
+
+
+## 毒气桶：原地留下毒雾，房间里多出一块双方都要绕着走的区域
+func _barrel_poison(pos: Vector2) -> void:
+    var col := Color(0.55, 0.95, 0.38)
+    fx.ring(pos, col, 100.0, 0.40)
+    fx.burst(pos, col, 22, 320.0, 3.6)
+    fx.smoke(pos, 5, Color(0.30, 0.55, 0.26))
+    play_sfx("explode")
+    shake(8.0)
+    spawn_zone("poison", pos, 100.0, 6.0, col)
+    _chain_barrels(pos, 100.0)
+
+
+## 电弧桶：连锁电弧，在怪堆里收益最高
+func _barrel_shock(pos: Vector2) -> void:
+    var col := Color(0.72, 0.82, 1.0)
+    fx.ring(pos, col, 150.0, 0.38)
+    fx.burst(pos, col, 24, 400.0, 3.2)
+    play_sfx("explode")
+    shake(11.0)
+    hitstop(0.05)
+
+    var hit_list: Array = []
+    var from := pos
+    for hop in 5:
+        var best = null
+        var best_d := 240.0
+        for e in get_tree().get_nodes_in_group("enemy"):
+            if not is_instance_valid(e) or hit_list.has(e):
+                continue
+            var d: float = e.position.distance_to(from)
+            if d < best_d:
+                best_d = d
+                best = e
+        if best == null:
+            break
+        fx.bolt(from, best.position, col, 3.0)
+        hit_list.append(best)
+        if best.has_method("apply_element"):
+            best.apply_element("shock", 20.0, {})
+        best.take_damage(24.0, (best.position - from).normalized())
+        from = best.position
+
+    _chain_barrels(pos, 150.0)
+    if player != null and player.global_position.distance_to(pos) < 150.0:
+        player.take_damage(14.0, (player.global_position - pos).normalized())
+
+
+## 圣水桶：敌我都回血。救场的东西，也是打 boss 时最不该碰的东西
+func _barrel_heal(pos: Vector2) -> void:
+    var col := Color(1.0, 0.86, 0.45)
+    fx.ring(pos, col, 130.0, 0.50)
+    fx.burst(pos, col, 22, 300.0, 3.4)
+    play_sfx("levelup")
+    for e in get_tree().get_nodes_in_group("enemy"):
+        if is_instance_valid(e) and e.position.distance_to(pos) < 130.0:
+            e.hp = minf(e.max_hp, e.hp + e.max_hp * 0.30)
+            fx.glow(e.position, col, 46.0, 0.3)
+    _chain_barrels(pos, 130.0)
+    if player != null and player.global_position.distance_to(pos) < 150.0:
+        player.heal(35.0)
+        fx.glow(player.global_position, col, 60.0, 0.4)
+        hint_msg("圣水桶　·　敌我都回血", 1.4)
+
+
+## 生成一块区域效果（毒雾 / 预警圈），首领技能也走这里
+func spawn_zone(kind: String, pos: Vector2, radius: float, life: float, col: Color,
+        blast_edmg := 0.0, blast_pdmg := 0.0) -> Node2D:
+    var z = ZONE_SCRIPT.new()
+    z.position = pos
+    entities.add_child(z)
+    z.game = self
+    z.setup(kind, radius, life, col)
+    z.blast_edmg = blast_edmg
+    z.blast_pdmg = blast_pdmg
+    return z
 
 
 ## 首领跨阶段：白闪 + 震屏 + 播报，把战斗切成三段
@@ -1082,12 +1372,89 @@ func _dps(wid: String) -> float:
 
 
 func on_pickup_heal(amount: float, pos: Vector2) -> void:
+    on_pickup_item("heal", amount, pos)
+
+
+## v13：所有非武器掉落统一在这里结算。掉落物是“续航补丁”，不抢武器的高光
+func on_pickup_item(kind: String, amount: float, pos: Vector2) -> void:
     if player == null:
         return
-    player.heal(amount)
     play_sfx("pickup")
-    fx.text(pos, amount, false)
-    fx.burst(pos, Color(0.95, 0.4, 0.45), 16, 180.0, 2.2)
+    match kind:
+        "energy":
+            player.add_energy(amount)
+            fx.text(pos, amount, true)
+            fx.ring(pos, Color(0.34, 0.95, 0.86), 46.0, 0.30)
+            fx.burst(pos, Color(0.34, 0.95, 0.86), 14, 190.0, 2.2)
+            hint_msg("能量 +%d" % int(amount), 1.1)
+        "shield":
+            player.add_shield(amount)
+            fx.text(pos, amount, false, Color(0.52, 0.80, 1.0))
+            fx.ring(pos, Color(0.36, 0.66, 1.00), 46.0, 0.30)
+            fx.burst(pos, Color(0.36, 0.66, 1.00), 14, 190.0, 2.2)
+            hint_msg("护盾 +%d" % int(amount), 1.1)
+        "stamina":
+            player.add_stamina(amount)
+            fx.text(pos, amount, false, Color(0.74, 0.96, 0.44))
+            fx.ring(pos, Color(0.64, 0.92, 0.34), 46.0, 0.30)
+            fx.burst(pos, Color(0.64, 0.92, 0.34), 14, 190.0, 2.2)
+            hint_msg("体力 +%d" % int(amount), 1.1)
+        "gold":
+            gold += int(amount)
+            fx.text(pos, amount, false, GameConfig.C_GOLD)
+            fx.burst(pos, GameConfig.C_GOLD, 12, 170.0, 2.0)
+            hint_msg("金币 +%d" % int(amount), 1.0)
+        "buff":
+            player.trigger_frenzy(1)
+            fx.ring(pos, Color(1.0, 0.62, 0.30), 70.0, 0.36)
+            fx.burst(pos, Color(1.0, 0.66, 0.30), 18, 240.0, 2.6)
+            hint_msg("临时增益　·　攻速 / 移速提升 6 秒", 1.6)
+        _:
+            player.heal(amount)
+            fx.text(pos, amount, false)
+            fx.ring(pos, Color(0.95, 0.42, 0.46), 46.0, 0.30)
+            fx.burst(pos, Color(0.95, 0.42, 0.46), 14, 180.0, 2.2)
+            hint_msg("治疗 +%d" % int(amount), 1.1)
+
+
+## 普通怪 22% 掉一件，精英必定掉两件
+func _roll_drop(e) -> void:
+    var chance := 0.22 * mod_v("drop")
+    var elite := bool(e.get("elite")) if e.get("elite") != null else false
+    if elite:
+        chance = 1.0
+    if randf() > chance:
+        return
+    var pos: Vector2 = e.position + Vector2(randf_range(-10.0, 10.0), randf_range(-6.0, 6.0))
+    _spawn_drop(pos, true)
+    if elite:
+        _spawn_drop(pos + Vector2(randf_range(-28.0, 28.0), randf_range(-18.0, 18.0)), false)
+
+
+## 抽一个掉落物：治疗最常用，增益最稀有
+func _spawn_drop(pos: Vector2, allow_buff: bool) -> void:
+    var roll := randf()
+    var kind := "heal"
+    var amount := 18.0
+    if roll < 0.30:
+        kind = "heal"
+        amount = 18.0
+    elif roll < 0.56:
+        kind = "energy"
+        amount = 32.0
+    elif roll < 0.70:
+        kind = "shield"
+        amount = 20.0
+    elif roll < 0.82:
+        kind = "stamina"
+        amount = 45.0
+    elif roll < 0.94 or not allow_buff:
+        kind = "gold"
+        amount = float(12 + randi() % 10)
+    else:
+        kind = "buff"
+        amount = 1.0
+    _spawn_pickup(kind, pos, "", amount)
 
 
 # ============================================================

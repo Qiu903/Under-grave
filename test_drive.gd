@@ -295,7 +295,7 @@ func _ready() -> void:
     _ok(game.player.weapon_id != "", "换枪成功：%s" % game.player.weapon_id)
 
     # ---------- v5：武器池 / 交互 / 新弹道 ----------
-    _ok(GameData.WEAPONS.size() >= 24, "武器池数量：%d" % GameData.WEAPONS.size())
+    _ok(GameData.WEAPONS.size() >= 32, "武器池数量：%d" % GameData.WEAPONS.size())
     var bad_weapon := ""
     for wid in GameData.WEAPONS.keys():
         var w: Dictionary = GameData.WEAPONS[wid]
@@ -351,13 +351,23 @@ func _ready() -> void:
     var warden = null
     var slime2 = null
     var hexer = null
+    # 按“离测试落点最近”挑目标：房间里可能还有上一波残留的同类怪，不能直接取最后一只
+    var warden_best := 1.0e9
+    var hexer_best := 1.0e9
+    var hex_target: Vector2 = game.player.global_position + Vector2(150, 0)
     for e in get_tree().get_nodes_in_group("enemy"):
         if not is_instance_valid(e):
             continue
         if str(e.kind) == "warden":
-            warden = e
+            var dw: float = e.position.distance_squared_to(Vector2(520, 320))
+            if dw < warden_best:
+                warden_best = dw
+                warden = e
         elif str(e.kind) == "hexer":
-            hexer = e
+            var dh: float = e.position.distance_squared_to(hex_target)
+            if dh < hexer_best:
+                hexer_best = dh
+                hexer = e
     # 同伴取离结盾者最近的一只史莱姆，避免随机刷怪顺序导致测试抖动
     if warden != null:
         var best := 1.0e9
@@ -368,6 +378,9 @@ func _ready() -> void:
                     best = d2
                     slime2 = e
     if warden != null and slime2 != null:
+        # 同伴被走位推开会让“230 范围内有同伴”变成运气题：直接摆到结盾者身边
+        slime2.position = warden.position + Vector2(40.0, 0.0)
+        slime2.shield = 0.0
         warden.ward_cd = 0.0
         await get_tree().physics_frame
         await get_tree().physics_frame
@@ -549,11 +562,11 @@ func _ready() -> void:
     for wid in GameData.WEAPONS.keys():
         if not GameArt.has("weapon_" + str(wid)):
             skins_ok = false
-    _ok(skins_ok, "24 把武器都有独立皮肤 weapon_*.png")
+    _ok(skins_ok, "全部武器都有独立皮肤 weapon_*.png")
     _ok(GameArt.has("player_knight") and GameArt.has("enemy_slime"), "平铺角色/敌人贴图已就位")
 
     var pcs = pl.get_node("CollisionShape2D")
-    _ok(pcs != null and pcs.shape is CircleShape2D and pcs.shape.radius >= 12.0,
+    _ok(pcs != null and pcs.shape is CircleShape2D and pcs.shape.radius >= 10.0,
             "玩家有实体碰撞半径 %.0f" % (pcs.shape.radius if pcs != null and pcs.shape is CircleShape2D else 0.0))
     _ok((pl.collision_mask & GameConfig.LAYER_ENEMY) != 0, "玩家碰撞会挡住敌人")
 
@@ -576,20 +589,291 @@ func _ready() -> void:
             found_old = true
     _ok(found_old, "换枪后旧武器 %s 掉在地上" % old_wid)
 
-    # 木桶持久化：炸掉的位置记进房间数据
+    # 容器持久化：炸掉的位置记进房间数据
     var cur_data: Dictionary = game.dungeon.rooms[game.current_cell]
     _ok(cur_data.has("barrels_gone"), "房间数据带 barrels_gone")
     if cur_data.has("barrels") and cur_data["barrels"].size() > 0:
-        var bp: Vector2 = cur_data["barrels"][0]
+        var bp: Vector2 = cur_data["barrels"][0]["pos"]
         game.on_barrel_destroyed(bp)
-        _ok((cur_data["barrels_gone"] as Array).has(bp), "炸掉的木桶位置已记录")
+        _ok((cur_data["barrels_gone"] as Array).has(bp), "炸掉的容器位置已记录")
+    _ok(cur_data.has("traps"), "房间数据带 traps")
 
     # 小地图：通关亮色 / 未探索暗色 / 特殊房固定色
     var mm = load("res://scripts/minimap.gd")
     _ok(mm.CLEAR_COLOR.get_luminance() > mm.DARK_COLOR.get_luminance() + 0.25,
             "小地图通关房明显亮于未探索房")
-    _ok(mm.SPECIAL["shop"] != mm.CLEAR_COLOR and mm.SPECIAL["boss"] != mm.CLEAR_COLOR,
-            "补给房/首领房有固定特殊色")
+    _ok(mm.SPECIAL_COLOR != mm.CLEAR_COLOR and mm.SPECIAL_COLOR != mm.DARK_COLOR,
+            "特殊房统一使用一种固定强调色")
+    var pt := GameArt.tex("player_knight")
+    var wt0 := GameArt.tex("weapon_pistol")
+    _ok(pt != null and pt.get_size().x >= 96.0, "角色立绘提升到 96px")
+    _ok(wt0 != null and wt0.get_size().x >= 64.0, "武器皮肤提升到 64×32")
+
+    # v11：序列帧 / 新贴图 / 五种容器 / 尖刺 / 光标
+    _ok(GameArt.frame("player_knight", "run", 1) != null
+            and GameArt.frame("player_knight", "idle", 1) != null
+            and GameArt.frame("enemy_slime", "f", 1) != null
+            and GameArt.frame("boss_eye", "f", 2) != null, "角色/敌人/首领序列帧已生成")
+    _ok(GameArt.tex("barrel_ice") != null and GameArt.tex("barrel_poison") != null
+            and GameArt.tex("barrel_shock") != null and GameArt.tex("barrel_heal") != null
+            and GameArt.tex("barrel_explosive") != null, "五种属性容器贴图已就位")
+    _ok(GameArt.tex("trap_spike") != null and GameArt.tex("cursor_scope") != null
+            and GameArt.tex("cursor_menu") != null, "尖刺与两套光标贴图已就位")
+
+    var kinds := ["explosive", "ice", "poison", "shock", "heal"]
+    var before := get_tree().get_nodes_in_group("barrel").size()
+    for i in kinds.size():
+        var b = load("res://scenes/barrel.tscn").instantiate()
+        b.position = Vector2(200.0 + float(i) * 120.0, 300.0)
+        game.entities.add_child(b)
+        b.game = game
+        b.setup(kinds[i])
+    await get_tree().process_frame
+    _ok(get_tree().get_nodes_in_group("barrel").size() >= before + 5, "五种容器都能生成")
+    for b in get_tree().get_nodes_in_group("barrel"):
+        if is_instance_valid(b) and b.position.y == 300.0:
+            b.hit(99.0)
+    await get_tree().process_frame
+    await get_tree().physics_frame
+    _ok(get_tree().get_nodes_in_group("barrel").size() <= before, "容器打爆后全部移除")
+
+    var trap = load("res://scripts/spike_trap.gd").new()
+    trap.position = Vector2(640, 300)
+    game.entities.add_child(trap)
+    trap.game = game
+    trap.setup(2.6)
+    await get_tree().physics_frame
+    _ok(trap.state() == 2, "尖刺地刺进入弹出状态")
+    trap.queue_free()
+
+    var cur_node = game.get_node_or_null("HUD/Cursor")
+    _ok(cur_node != null and cur_node.in_level(), "关卡内使用瞄准镜光标")
+    game.show_stats = true
+    _ok(cur_node != null and not cur_node.in_level(), "TAB 面板切回指针光标")
+    game.show_stats = false
+
+    var boss_script = load("res://scripts/boss.gd")
+    var probe = load("res://scenes/boss.tscn").instantiate()
+    game.entities.add_child(probe)
+    probe.game = game
+    probe.player = game.player
+    probe.setup(2)
+    _ok(probe.has_method("_tether_damage") and probe.has_method("_tick_waves")
+            and probe.has_method("_tick_pull") and probe.has_method("_meteor_rain"),
+            "首领招牌技能接口齐全")
+    probe.queue_free()
+
+    # ---------- v12：耐力值 / 敌人命中判定 ----------
+    _ok(pl.max_stamina > 0.0 and absf(pl.stamina - pl.max_stamina) < 0.01,
+            "玩家耐力满值 %.0f / %.0f" % [pl.stamina, pl.max_stamina])
+    var stam_before: float = pl.stamina
+    pl._start_dash(Vector2.UP)
+    _ok(pl.stamina < stam_before - 1.0, "冲刺扣除耐力：%.0f → %.0f" % [stam_before, pl.stamina])
+    var stam_after_dash: float = pl.stamina
+    pl.stamina_regen_delay = 0.0
+    await get_tree().physics_frame
+    await get_tree().physics_frame
+    _ok(pl.stamina > stam_after_dash, "停顿后耐力自动回复")
+
+    game.spawn_enemy("slime", Vector2(700, 300))
+    await get_tree().physics_frame
+    var hit_e = null
+    for e in get_tree().get_nodes_in_group("enemy"):
+        if is_instance_valid(e) and str(e.kind) == "slime":
+            hit_e = e
+    if hit_e != null:
+        var es = hit_e.get_node("CollisionShape2D").shape
+        _ok(es is CircleShape2D and es.radius > hit_e.radius,
+                "敌人命中判定半径 %.1f > 本体半径 %.1f" % [es.radius, hit_e.radius])
+        _ok(absf(float(hit_e.hit_radius) - es.radius) < 0.01,
+                "hit_radius 与碰撞形状一致 %.1f" % hit_e.hit_radius)
+    else:
+        _ok(false, "判定体积测试敌人未生成")
+
+    # 首领的命中判定同样放大，冲锋 / 子弹都能吃到
+    var boss_probe = load("res://scenes/boss.tscn").instantiate()
+    game.entities.add_child(boss_probe)
+    boss_probe.game = game
+    boss_probe.player = game.player
+    boss_probe.setup(1)
+    var bshape = boss_probe.get_node("CollisionShape2D").shape
+    _ok(bshape is CircleShape2D and bshape.radius >= boss_probe.radius * 1.1
+            and absf(float(boss_probe.hit_radius) - bshape.radius) < 0.01,
+            "首领命中判定半径 %.1f > 本体半径 %.1f" % [bshape.radius, boss_probe.radius])
+    boss_probe.queue_free()
+
+    # ---------- v13：武器扩充 / 掉落 / 完美闪避回盾 / 首领强化 / 新房间 ----------
+    _ok(GameData.WEAPONS.size() >= 44, "武器池扩到 %d 把" % GameData.WEAPONS.size())
+    var v13_ids := ["carbine", "uzi", "grenade", "frostcannon", "shockrifle", "staff",
+            "trishot", "drill", "starfall", "bubble", "sawnoff", "poisonbow"]
+    var v13_data_ok := true
+    var v13_skin_ok := true
+    for wid in v13_ids:
+        if not GameData.WEAPONS.has(wid):
+            v13_data_ok = false
+        elif not GameArt.has("weapon_" + str(wid)):
+            v13_skin_ok = false
+    _ok(v13_data_ok, "12 把新武器数据齐全")
+    _ok(v13_skin_ok, "12 把新武器都有独立皮肤")
+
+    _ok(GameData.CHARACTERS[0]["stamina"] >= 120.0, "骑士体力上限提到 %.0f" % GameData.CHARACTERS[0]["stamina"])
+    _ok(float(GameData.BOSSES[1]["hp"]) >= 800.0 and float(GameData.BOSSES[3]["hp"]) >= 2200.0,
+            "首领血量上调：%.0f / %.0f" % [GameData.BOSSES[1]["hp"], GameData.BOSSES[3]["hp"]])
+    _ok(mm.BOSS_COLOR.b > mm.BOSS_COLOR.r and mm.BOSS_COLOR.r > mm.BOSS_COLOR.g,
+            "小地图首领房专用紫色")
+    _ok(mm.new().has_method("_draw_boss_mark"), "小地图首领格中心带标识绘制")
+
+    # 完美闪避：回能量 + 少量护盾
+    pl.shield = 0.0
+    pl.energy = 0.0
+    game.perfect_dodge()
+    await get_tree().process_frame
+    _ok(pl.energy > 0.0 and pl.shield >= 8.0,
+            "完美闪避回复能量 %.1f / 护盾 %.1f" % [pl.energy, pl.shield])
+
+    # v13 掉落池：非武器拾取统一走 on_pickup_item
+    pl.energy = 0.0
+    pl.shield = 0.0
+    pl.hp = pl.max_hp * 0.4
+    var drop_hp_before: float = pl.hp
+    game.on_pickup_item("energy", 26.0, pl.global_position)
+    game.on_pickup_item("shield", 14.0, pl.global_position)
+    game.on_pickup_item("heal", 18.0, pl.global_position)
+    game.on_pickup_item("stamina", 20.0, pl.global_position)
+    await get_tree().process_frame
+    _ok(pl.energy > 0.0 and pl.shield > 0.0 and pl.hp > drop_hp_before,
+            "能量/护盾/治疗/体力掉落都能结算")
+
+    var drop_ok := true
+    var seen_colors: Array = []
+    var pk_script = load("res://scripts/pickup.gd")
+    for kind in ["heal", "energy", "shield", "stamina", "gold", "buff"]:
+        var pk = pk_script.new()
+        pk.kind = kind
+        var col: Color = pk._kind_color()
+        if seen_colors.has(col):
+            drop_ok = false
+        seen_colors.append(col)
+        pk.free()
+    _ok(drop_ok, "六种掉落物各有独立配色")
+
+    # 新房间类型进了地图，且挑战房配两波
+    var dg = game.dungeon
+    var v13_rooms := 0
+    for c in dg.rooms:
+        if str(dg.rooms[c]["type"]) in ["challenge", "trap", "rest"]:
+            v13_rooms += 1
+    _ok(v13_rooms >= 2, "地图里新增 %d 间挑战/陷阱/休息房" % v13_rooms)
+    _ok(dg._make_challenge_spawns().size() >= 4 and dg._make_challenge_wave2().size() >= 5,
+            "挑战房两波共 %.0f 只" % (dg._make_challenge_spawns().size() + dg._make_challenge_wave2().size()))
+    _ok(dg._make_trap_room_traps().size() >= 6, "陷阱房地刺 %d 根" % dg._make_trap_room_traps().size())
+
+    # 休息房泉水：回血三成 + 能量体力拉满
+    pl.hp = pl.max_hp * 0.35
+    pl.energy = 0.0
+    pl.stamina = 0.0
+    pl.shield = 0.0
+    var spring_hp: float = pl.hp
+    game._use_item(game.dungeon.rooms[game.current_cell],
+            {"kind": "spring", "pos": pl.global_position, "taken": false})
+    await get_tree().process_frame
+    _ok(pl.hp > spring_hp and pl.energy >= pl.max_energy - 0.01 and pl.stamina >= pl.max_stamina - 0.01,
+            "泉水回血 %.0f → %.0f，能量体力拉满" % [spring_hp, pl.hp])
+
+    # 首领新技能接口
+    var boss_probe2 = load("res://scenes/boss.tscn").instantiate()
+    game.entities.add_child(boss_probe2)
+    boss_probe2.game = game
+    boss_probe2.player = game.player
+    boss_probe2.setup(3)
+    _ok(boss_probe2.has_method("_boulders") and boss_probe2.has_method("_fire_nova")
+            and boss_probe2.has_method("_rift") and boss_probe2.has_method("_gaze"),
+            "首领新增落石/火环/裂隙/凝视四个技能")
+    boss_probe2.queue_free()
+
+    # 随机生成 40 层：三种新房间的数据必须完整，刷怪点必须都在房间里
+    var dgc = load("res://scripts/dungeon.gd")
+    var gen_ok := true
+    var pos_ok := true
+    var seen_new := {}
+    for f in 40:
+        var dgi = dgc.new()
+        dgi.generate(1 + f % 3)
+        for c in dgi.rooms:
+            var rd: Dictionary = dgi.rooms[c]
+            var rtyp := str(rd["type"])
+            if rtyp in ["challenge", "trap", "rest"]:
+                seen_new[rtyp] = true
+            if rtyp == "challenge":
+                if not rd.has("wave2") or (rd["wave2"] as Array).is_empty():
+                    gen_ok = false
+                for sp in rd["wave2"]:
+                    if not sp.has("pos"):
+                        gen_ok = false
+            elif rtyp == "trap":
+                if (rd["traps"] as Array).size() < 6 or (rd["items"] as Array).is_empty() \
+                        or str(rd["items"][0]["kind"]) != "chest":
+                    gen_ok = false
+            elif rtyp == "rest":
+                if (rd["items"] as Array).is_empty() or str(rd["items"][0]["kind"]) != "spring":
+                    gen_ok = false
+            for sp in rd["spawns"]:
+                if not GameConfig.ROOM_RECT.has_point(sp["pos"]):
+                    pos_ok = false
+            for sp in rd.get("wave2", []):
+                if not sp.has("pos") or not GameConfig.ROOM_RECT.has_point(sp["pos"]):
+                    pos_ok = false
+    _ok(gen_ok, "40 层随机生成：挑战两波 / 陷阱地刺 / 休息泉水数据完整")
+    _ok(pos_ok, "所有刷怪点都在房间范围内")
+    _ok(seen_new.size() == 3, "挑战 / 陷阱 / 休息三种房间都会出现")
+
+    game.back_to_menu()
+    await get_tree().process_frame
+
+    # ---------- v14：元素反应 / 楼层词缀 / 结算评级 ----------
+    game.start_run(0)
+    await get_tree().physics_frame
+    _ok(GameData.FLOOR_MODS.size() >= 6, "楼层词缀共 %d 条" % GameData.FLOOR_MODS.size())
+    _ok(game.floor_mod.has("name"), "开局带一条楼层词缀：%s" % str(game.floor_mod.get("name", "")))
+    _ok(float(game.floor_mod.get("enemy_dmg", 1.0)) < 1.0, "第一层是低压力词缀（死寂）")
+    _ok(absf(game.mod_v("gold") - float(game.floor_mod.get("gold", 1.0))) < 0.001,
+            "词缀倍率接入 mod_v：金币 ×%.2f" % game.mod_v("gold"))
+
+    var v14_grade: Dictionary = game.run_grade()
+    _ok(["S", "A", "B", "C"].has(str(v14_grade["grade"])) and int(v14_grade["score"]) > 0,
+            "本局评级 %s（%d 分）" % [v14_grade["grade"], v14_grade["score"]])
+
+    # 火冰融化：先挂冰冻，再打火，应触发反应并额外掉血
+    game.spawn_enemy("tank", Vector2(700, 300))
+    await get_tree().physics_frame
+    var rt = null
+    for e in get_tree().get_nodes_in_group("enemy"):
+        if is_instance_valid(e) and str(e.kind) == "tank" \
+                and e.position.distance_to(Vector2(700, 300)) < 3.0:
+            rt = e
+    if rt != null:
+        rt.hp = rt.max_hp
+        var rt_hp0: float = rt.hp
+        rt.apply_element("ice", 40.0, {})
+        var reac0: int = game.reactions
+        rt.apply_element("fire", 40.0, {})
+        await get_tree().physics_frame
+        _ok(game.reactions > reac0, "火冰触发元素反应，累计 %d 次" % game.reactions)
+        _ok(rt.hp < rt_hp0 - 40.0, "融化额外扣血 %.0f → %.0f" % [rt_hp0, rt.hp])
+        # 冰电超导：再挂冰，然后电
+        rt.hp = rt.max_hp
+        rt.react_cd = 0.0
+        rt.apply_element("ice", 40.0, {})
+        var reac1: int = game.reactions
+        rt.react_cd = 0.0
+        rt.apply_element("shock", 40.0, {})
+        await get_tree().process_frame
+        _ok(game.reactions > reac1, "冰电触发超导")
+    else:
+        _ok(false, "反应测试敌人未生成")
+
+    _ok(game.damage_dealt > 0.0, "本局输出统计累计 %.0f" % game.damage_dealt)
+    _ok(game.fx.has_method("label"), "特效层支持文字飘字")
 
     game.back_to_menu()
     await get_tree().process_frame
