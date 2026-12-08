@@ -49,6 +49,8 @@ func _draw() -> void:
 
     draw_rect(Rect2(0, 0, GameConfig.VIEW_W, GameConfig.VIEW_H), GameConfig.C_BG)
     _draw_floor(r, str(data["type"]))
+    if str(data["type"]) == "vault":
+        _draw_vault_decor(r)
     _draw_obstacles(data)
     _draw_walls(r, data)
     if str(data["type"]) == "start":
@@ -59,6 +61,31 @@ func _draw() -> void:
 
 
 ## 每层的底色偏一点：一层冷灰、二层青苔、三层紫、深层暗红
+## v18：宝库地面装饰。金环符文 + 满地散落的金币，撑起“白捡一屋金子”的感觉
+func _draw_vault_decor(r: Rect2) -> void:
+    var c: Vector2 = r.get_center()
+    var pulse: float = 0.5 + 0.5 * sin(t * 1.6)
+    draw_arc(c, 152.0, 0.0, TAU, 48, Color(1.0, 0.82, 0.40, 0.15 + 0.07 * pulse), 2.0, true)
+    draw_arc(c, 120.0, 0.0, TAU, 40, Color(1.0, 0.88, 0.52, 0.10 + 0.05 * pulse), 1.2, true)
+    for i in 12:
+        var a: float = TAU * float(i) / 12.0 + t * 0.05
+        var p: Vector2 = c + Vector2(cos(a), sin(a)) * 136.0
+        draw_circle(p, 2.4, Color(1.0, 0.86, 0.46, 0.28 + 0.14 * sin(t * 2.0 + float(i))))
+
+    var rng := RandomNumberGenerator.new()
+    rng.seed = 20251
+    for i in 52:
+        var p2 := Vector2(rng.randf_range(r.position.x + 30.0, r.end.x - 30.0),
+                rng.randf_range(r.position.y + 26.0, r.end.y - 26.0))
+        if p2.distance_to(c) < 100.0:
+            continue
+        var rad: float = rng.randf_range(2.0, 4.4)
+        draw_circle(p2 + Vector2(0, 2.0), rad, Color(0.0, 0.0, 0.0, 0.20))
+        draw_circle(p2, rad, Color(0.90, 0.72, 0.26, 0.80))
+        draw_circle(p2 + Vector2(-rad * 0.32, -rad * 0.32), rad * 0.34,
+                Color(1.0, 0.95, 0.76, 0.90))
+
+
 func _floor_tint(type: String) -> Color:
     var tint: Color = GameConfig.ROOM_TINT.get(type, GameConfig.C_FLOOR)
     var accent := Color(0.0, 0.0, 0.0)
@@ -199,32 +226,91 @@ func _draw_walls(r: Rect2, data: Dictionary) -> void:
     if game.dungeon.rooms.has(cell + Vector2i.UP):
         _wall_seg(Rect2(r.position.x - th, r.position.y - th, (c.x - half_gap) - (r.position.x - th), th), Vector2.DOWN)
         _wall_seg(Rect2(c.x + half_gap, r.position.y - th, (r.end.x + th) - (c.x + half_gap), th), Vector2.DOWN)
-        _door(Rect2(c.x - half_gap, r.position.y - th, GameConfig.DOOR_GAP, th), cleared)
+        var gu := Rect2(c.x - half_gap, r.position.y - th, GameConfig.DOOR_GAP, th)
+        if game._crack_closed(cell, Vector2i.UP):
+            _crack_wall(gu, Vector2.DOWN)
+        else:
+            _door(gu, cleared)
     else:
         _wall_seg(Rect2(r.position.x - th, r.position.y - th, r.size.x + th * 2.0, th), Vector2.DOWN)
 
     if game.dungeon.rooms.has(cell + Vector2i.DOWN):
         _wall_seg(Rect2(r.position.x - th, r.end.y, (c.x - half_gap) - (r.position.x - th), th), Vector2.UP)
         _wall_seg(Rect2(c.x + half_gap, r.end.y, (r.end.x + th) - (c.x + half_gap), th), Vector2.UP)
-        _door(Rect2(c.x - half_gap, r.end.y, GameConfig.DOOR_GAP, th), cleared)
+        var gd := Rect2(c.x - half_gap, r.end.y, GameConfig.DOOR_GAP, th)
+        if game._crack_closed(cell, Vector2i.DOWN):
+            _crack_wall(gd, Vector2.UP)
+        else:
+            _door(gd, cleared)
     else:
         _wall_seg(Rect2(r.position.x - th, r.end.y, r.size.x + th * 2.0, th), Vector2.UP)
 
     if game.dungeon.rooms.has(cell + Vector2i.LEFT):
         _wall_seg(Rect2(r.position.x - th, r.position.y - th, th, (c.y - half_gap) - (r.position.y - th)), Vector2.RIGHT)
         _wall_seg(Rect2(r.position.x - th, c.y + half_gap, th, (r.end.y + th) - (c.y + half_gap)), Vector2.RIGHT)
-        _door(Rect2(r.position.x - th, c.y - half_gap, th, GameConfig.DOOR_GAP), cleared)
+        var gl := Rect2(r.position.x - th, c.y - half_gap, th, GameConfig.DOOR_GAP)
+        if game._crack_closed(cell, Vector2i.LEFT):
+            _crack_wall(gl, Vector2.RIGHT)
+        else:
+            _door(gl, cleared)
     else:
         _wall_seg(Rect2(r.position.x - th, r.position.y - th, th, r.size.y + th * 2.0), Vector2.RIGHT)
 
     if game.dungeon.rooms.has(cell + Vector2i.RIGHT):
         _wall_seg(Rect2(r.end.x, r.position.y - th, th, (c.y - half_gap) - (r.position.y - th)), Vector2.LEFT)
         _wall_seg(Rect2(r.end.x, c.y + half_gap, th, (r.end.y + th) - (c.y + half_gap)), Vector2.LEFT)
-        _door(Rect2(r.end.x, c.y - half_gap, th, GameConfig.DOOR_GAP), cleared)
+        var gr := Rect2(r.end.x, c.y - half_gap, th, GameConfig.DOOR_GAP)
+        if game._crack_closed(cell, Vector2i.RIGHT):
+            _crack_wall(gr, Vector2.LEFT)
+        else:
+            _door(gr, cleared)
     else:
         _wall_seg(Rect2(r.end.x, r.position.y - th, th, r.size.y + th * 2.0), Vector2.LEFT)
 
     _draw_sconces(r)
+
+
+## v18：裂痕墙。看起来就是一堵实墙，只有中间一道细缝在发光
+func _crack_wall(rect: Rect2, inward: Vector2) -> void:
+    _wall_seg(rect, inward)
+    # 墙后透出来的光：远远就能看出这块墙不对
+    var pulse: float = 0.5 + 0.5 * sin(t * 2.0)
+    draw_rect(rect.grow(-2.0), Color(1.0, 0.74, 0.34, 0.06 + 0.06 * pulse))
+    draw_rect(rect.grow(-7.0), Color(1.0, 0.84, 0.48, 0.10 + 0.11 * pulse))
+    var gtex := GameArt.tex("fx_glow")
+    if gtex != null:
+        var gp: Vector2 = rect.get_center() + inward * 26.0
+        draw_texture_rect(gtex, Rect2(gp.x - 96.0, gp.y - 96.0, 192.0, 192.0), false,
+                Color(1.0, 0.72, 0.30, 0.09 + 0.05 * pulse))
+
+    var long_axis: bool = rect.size.y > rect.size.x
+    var pts := PackedVector2Array()
+    var seg := 8
+    var amp := 4.0
+    for i in seg + 1:
+        var k := float(i) / float(seg)
+        var wob: float = sin(float(i) * 2.1 + t * 0.8) * amp
+        if long_axis:
+            pts.append(Vector2(rect.get_center().x + wob, rect.position.y + rect.size.y * k))
+        else:
+            pts.append(Vector2(rect.position.x + rect.size.x * k, rect.get_center().y + wob))
+    draw_polyline(pts, Color(0.02, 0.02, 0.03, 0.92), 7.0, true)
+    draw_polyline(pts, Color(1.0, 0.68, 0.28, 0.50 + 0.25 * pulse), 3.4, true)
+    draw_polyline(pts, Color(1.0, 0.94, 0.70, 0.80), 1.2, true)
+
+    # 两条分叉，让裂缝不像一条直线
+    for b in 2:
+        var idx: int = 2 + b * 3
+        if idx >= pts.size():
+            continue
+        var base: Vector2 = pts[idx]
+        var dirv := -1.0 if b == 0 else 1.0
+        var sp := PackedVector2Array([
+            base,
+            base + (Vector2(0.0, 12.0 * dirv) if long_axis else Vector2(12.0 * dirv, 0.0)),
+            base + (Vector2(7.0 * dirv, 21.0 * dirv) if long_axis else Vector2(21.0 * dirv, 7.0 * dirv)),
+        ])
+        draw_polyline(sp, Color(1.0, 0.80, 0.42, 0.55 + 0.20 * pulse), 1.6, true)
 
 
 ## 墙上的火把：给空房间一点温度和光源锚点
@@ -333,7 +419,7 @@ func _draw_items(data: Dictionary) -> void:
 
         if kind == "chest":
             _draw_chest(pos)
-        elif kind == "altar_blood" or kind == "altar_gold":
+        elif kind == "altar_blood" or kind == "altar_gold" or kind == "altar_forge":
             _draw_altar_offer(pos, kind)
         elif kind == "spring":
             _draw_spring(pos)
@@ -378,8 +464,9 @@ func _draw_chest(pos: Vector2) -> void:
 
 func _draw_altar_offer(pos: Vector2, kind: String) -> void:
     var is_blood := kind == "altar_blood"
-    var ic := Color(1.0, 0.36, 0.42) if is_blood else Color(1.0, 0.84, 0.36)
-    var bob: float = sin(t * 2.6 + (0.0 if is_blood else 1.7)) * 3.0
+    var is_forge := kind == "altar_forge"
+    var ic := Color(1.0, 0.36, 0.42) if is_blood else (Color(0.62, 0.90, 1.0) if is_forge else Color(1.0, 0.84, 0.36))
+    var bob: float = sin(t * 2.6 + (0.0 if is_blood else (3.4 if is_forge else 1.7))) * 3.0
     var ip := pos + Vector2(0, -6 + bob)
 
     draw_circle(ip, 26.0, Color(ic.r, ic.g, ic.b, 0.13))
@@ -397,6 +484,12 @@ func _draw_altar_offer(pos: Vector2, kind: String) -> void:
         draw_circle(ip + Vector2(0, 2), 4.6, Color(0.20, 0.03, 0.06, 0.92))
         draw_colored_polygon(PackedVector2Array([ip + Vector2(-3.6, 0.0), ip + Vector2(0, -7.5),
                 ip + Vector2(3.6, 0.0)]), Color(0.20, 0.03, 0.06, 0.92))
+    elif is_forge:
+        # 一簇火（淬炼）
+        draw_colored_polygon(PackedVector2Array([ip + Vector2(-6.0, 5.0), ip + Vector2(6.0, 5.0),
+                ip + Vector2(0.0, -9.0)]), Color(0.10, 0.22, 0.34, 0.95))
+        draw_colored_polygon(PackedVector2Array([ip + Vector2(-3.2, 5.0), ip + Vector2(3.2, 5.0),
+                ip + Vector2(0.0, -4.0)]), Color(0.92, 0.98, 1.0, 0.92))
     else:
         # 一颗星
         var sp := PackedVector2Array()
@@ -407,11 +500,12 @@ func _draw_altar_offer(pos: Vector2, kind: String) -> void:
         draw_colored_polygon(sp, Color(0.30, 0.20, 0.04, 0.92))
 
     if font != null:
-        var title := "血祭" if is_blood else "祭坛馈赠"
+        var title := "血祭" if is_blood else ("武器淬炼" if is_forge else "祭坛馈赠")
         draw_string(font, Vector2(pos.x - 80, pos.y + 52), title,
                 HORIZONTAL_ALIGNMENT_CENTER, 160, 16, Color(0.94, 0.92, 1.0))
-        var sub := "生命上限 -25%　伤害 +18%" if is_blood else "75 金币　随机强化"
-        var can: bool = is_blood or game.gold >= 75
+        var sub := "生命上限 -25%　伤害 +18%" if is_blood else (
+            "90 金币　附元素 + 12% 伤害" if is_forge else "75 金币　随机强化")
+        var can: bool = is_blood or game.gold >= (90 if is_forge else 75)
         var sc := Color(0.80, 0.72, 0.74) if can else Color(0.62, 0.40, 0.42)
         draw_string(font, Vector2(pos.x - 100, pos.y + 72), sub,
                 HORIZONTAL_ALIGNMENT_CENTER, 200, 12, sc)

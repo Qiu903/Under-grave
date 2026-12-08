@@ -17,6 +17,10 @@ script = ExtResource("2_view")
 
 [node name="RoomPhysics" type="Node2D" parent="World"]
 
+[node name="Zones" type="Node2D" parent="World"]
+
+[node name="Traps" type="Node2D" parent="World"]
+
 [node name="Entities" type="Node2D" parent="World"]
 
 [node name="Turrets" type="Node2D" parent="World"]

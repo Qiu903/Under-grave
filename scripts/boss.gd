@@ -38,6 +38,8 @@ var flash := 0.0
 var wobble := 0.0
 var intro := 1.2
 var dead := false
+## 截图 / 演出时可以把血条关掉，避免多个首领叠在一起
+var show_hp := true
 
 # ---- v11：三个首领各自的招牌技能 ----
 var quake_cd := 5.0          # 巨像守卫：震地冲击波
@@ -58,6 +60,24 @@ var nova_cd := 7.0           # v13 熔火双子：火焰新星（双环交错）
 var rift_cd := 7.5           # v13 深渊之眼：虚空裂隙
 var gaze_cd := 6.0           # v13 深渊之眼：凝视三连
 var anim_phase := 0.0
+
+# ---- v15：二阶段变身 / 核心暴露 ----
+var transformed := false          # 是否已经变身
+var morph_t := 0.0                # 变身演出剩余时间（>0 时无敌 + 只放冲击波）
+var morph_pulse := 0.0            # 变身演出内冲击波节奏
+var core_open := false            # 核心暴露中（承伤大幅上升）
+var core_t := 0.0                 # 暴露剩余时间
+var core_cd := 5.0                # 下次暴露倒计时
+var core_dmg := 0.0               # 本次暴露窗口内累计吃到的伤害
+var stun_t := 0.0                 # 核心被打断后的硬直时间
+var rage_tint := Color(1.0, 0.55, 0.30)
+# 巨像：旋转光束
+var beam_t := 0.0
+var beam_angle := 0.0
+var beam_cd := 7.0
+var beam_count := 3
+# 深渊：十字四向激光
+var laser_extra: Array = []
 
 # ---- v7：贴图 / 元素 ----
 var art_id := ""
@@ -114,6 +134,15 @@ func _physics_process(delta: float) -> void:
         queue_redraw()
         return
 
+    # v15：核心被打断 → 硬直 1.1 秒，白白挨打，这是集中爆发的最高奖励
+    if stun_t > 0.0:
+        stun_t = maxf(0.0, stun_t - delta)
+        velocity = Vector2.ZERO
+        if stun_t <= 0.0 and game != null:
+            game.fx.ring(position, Color(0.85, 0.92, 1.0), radius + 30.0, 0.35, 2.0)
+        queue_redraw()
+        return
+
     var dir: Vector2 = (player.position - position).normalized()
     var ratio := hp / max_hp
     phase = 1
@@ -126,6 +155,21 @@ func _physics_process(delta: float) -> void:
         last_phase = phase
         game.on_boss_phase(boss_name, phase)
 
+    # v15：半血变身。变身前只挨打不还手的 1.1 秒，给玩家明确“它要变了”的信号
+    if not transformed and ratio <= 0.5 and morph_t <= 0.0:
+        _begin_morph()
+        return
+
+    if morph_t > 0.0:
+        _tick_morph(delta)
+        move_and_slide()
+        _keep_inside()
+        queue_redraw()
+        return
+
+    if transformed and morph_t <= 0.0:
+        _tick_core(delta)
+
     match boss_id:
         1:
             _boss_guardian(delta, dir)
@@ -136,9 +180,120 @@ func _physics_process(delta: float) -> void:
 
     _tick_waves(delta)
     _tick_pull(delta)
+    _tick_beams(delta)
     move_and_slide()
     _keep_inside()
     queue_redraw()
+
+
+# ============================================================
+#  v15：变身演出 / 核心暴露
+# ============================================================
+
+func _begin_morph() -> void:
+    transformed = true
+    morph_t = 1.15
+    morph_pulse = 0.0
+    atk_cd = maxf(atk_cd, 0.9)
+    charge_state = 0
+    laser_state = 0
+    tether_time = 0.0
+    tether_warn = 0.0
+    pull_time = 0.0
+    beam_t = 0.0
+    # 变身之后整体抬一档：微放大、变快
+    radius *= 1.06
+    speed *= 1.22
+    hit_radius = radius * HITBOX_SCALE
+    var shape := CircleShape2D.new()
+    shape.radius = hit_radius
+    $CollisionShape2D.shape = shape
+    art_id = art_id + "_rage"
+    rage_tint = body_color.lerp(Color(1.0, 0.42, 0.26), 0.5)
+    core_cd = 4.0
+    # 起手就铺一圈冲击波，读起来是“裂开的一瞬间把东西全顶开”
+    waves.append({"r": radius * 0.8, "hit": false, "delay": 0.0})
+    morph_pulse = 0.34
+
+    if game != null:
+        game.play_sfx("boss")
+        game.shake(20.0)
+        game.hitstop(0.10)
+        game.white_flash = 0.12
+        game.fx.ring(position, Color(1.0, 0.92, 0.72), 160.0, 0.7, 6.0)
+        game.fx.burst(position, Color(1.0, 0.86, 0.62), 32, 420.0, 4.2)
+        game.hint_msg("%s　·　觉醒：第二阶段" % boss_name, 3.0)
+
+
+## 变身演出：原地蓄力，连续放三圈冲击波把玩家推远
+func _tick_morph(delta: float) -> void:
+    velocity = Vector2.ZERO
+    morph_t -= delta
+    morph_pulse -= delta
+    if morph_pulse <= 0.0:
+        morph_pulse = 0.34
+        waves.append({"r": radius * 0.8, "hit": false, "delay": 0.0})
+        if game != null:
+            game.shake(9.0)
+            game.fx.ring(position, Color(1.0, 0.78, 0.48), radius + 40.0, 0.4)
+    if morph_t <= 0.0 and game != null:
+        game.fx.ring(position, Color(1.0, 0.60, 0.30), 240.0, 0.6, 8.0)
+        game.fx.burst(position, Color(1.0, 0.70, 0.40), 40, 460.0, 4.6)
+        game.shake(22.0)
+        game.hitstop(0.08)
+        _shock_clear()
+
+
+## 变身瞬间清掉场上飞来的弹幕，给玩家一个重新站位的机会
+func _shock_clear() -> void:
+    if game == null:
+        return
+    for b in get_tree().get_nodes_in_group("bullet"):
+        if is_instance_valid(b) and not bool(b.get("from_player")):
+            if b.position.distance_to(position) < 420.0:
+                b.queue_free()
+
+
+## 变身后每 4~5 秒暴露一次核心：2.6 秒窗口内承伤 ×1.8，其它时间 ×0.72
+func _tick_core(delta: float) -> void:
+    if core_open:
+        core_t -= delta
+        if core_t <= 0.0 or morph_t > 0.0:
+            core_open = false
+            core_cd = 5.4
+            if game != null:
+                game.fx.ring(position, Color(0.55, 0.72, 0.92), radius + 26.0, 0.34, 2.0)
+    else:
+        core_cd -= delta
+        if core_cd <= 0.0:
+            core_open = true
+            core_t = 2.60
+            core_dmg = 0.0
+            if game != null:
+                game.play_sfx("skill")
+                game.fx.ring(position, Color(1.0, 0.90, 0.55), 130.0, 0.42, 4.0)
+                game.fx.glow(position, Color(1.0, 0.86, 0.50), radius * 2.0, 0.28)
+                game.shake(5.0)
+                game.hint_msg("核心暴露　·　全力输出！", 1.5)
+
+
+## 巨像变身后：核心三束旋转光束，绕着打，逼玩家不停换位置
+func _tick_beams(delta: float) -> void:
+    if beam_t <= 0.0:
+        return
+    beam_t -= delta
+    beam_angle += delta * 1.55
+    if game == null or player == null:
+        return
+    for i in beam_count:
+        var a := beam_angle + TAU * float(i) / float(beam_count)
+        var d := Vector2(cos(a), sin(a))
+        var to := position + d * 1200.0
+        var closest: Vector2 = Geometry2D.get_closest_point_to_segment(player.position, position, to)
+        if closest.distance_to(player.position) < 17.0 + 12.0:
+            player.take_damage(26.0 * delta * 10.0, d.orthogonal())
+    if beam_t <= 0.0 and game != null:
+        game.fx.ring(position, rage_tint, 200.0, 0.5)
 
 
 # ============================================================
@@ -247,6 +402,18 @@ func _boss_guardian(delta: float, dir: Vector2) -> Vector2:
             if meteor_cd <= 0.0:
                 meteor_cd = 7.5 if phase == 2 else 6.0
                 _meteor_rain(3 if phase == 2 else 5, 1, 74.0, 22.0)
+
+        # v15 变身技：熔核三束旋转光束，横着扫过整间房
+        if transformed:
+            beam_cd -= delta
+            if beam_cd <= 0.0:
+                beam_cd = 7.4
+                beam_t = 2.5
+                beam_count = 3
+                beam_angle = dir.angle()
+                game.play_sfx("boss")
+                game.shake(7.0)
+                game.fx.ring(position, rage_tint, 170.0, 0.5, 5.0)
     elif charge_state == 1:
         velocity = Vector2.ZERO
         charge_timer -= delta
@@ -300,13 +467,20 @@ func _boss_twins(delta: float, dir: Vector2, ratio: float) -> void:
         _tether_damage()
         return
 
-    spiral += delta * (4.2 if ratio > 0.5 else 6.5)
+    spiral += delta * (4.2 if ratio > 0.5 else 6.5) * (1.22 if transformed else 1.0)
     spiral_cd -= delta
     if spiral_cd <= 0.0:
-        spiral_cd = 0.085
-        for k in 2:
-            var a: float = spiral + PI * k
-            _shoot_angle(a, 320.0, 8.0, 6.0, body_color)
+        if transformed:
+            # v15 变身技：四臂螺旋，弹幕密度翻倍
+            spiral_cd = 0.062
+            for k in 4:
+                var a4: float = spiral + PI * 0.5 * float(k)
+                _shoot_angle(a4, 352.0, 8.0, 6.0, Color(1.0, 0.60, 0.24))
+        else:
+            spiral_cd = 0.085
+            for k in 2:
+                var a: float = spiral + PI * k
+                _shoot_angle(a, 320.0, 8.0, 6.0, body_color)
 
     tether_cd -= delta
     if tether_cd <= 0.0:
@@ -363,6 +537,11 @@ func _fire_nova(ratio: float) -> void:
         for i in 6:
             var a3 := TAU * float(i) / 6.0 + 0.42
             _shoot_angle(a3, 310.0, 13.0, 7.0, Color(1.0, 0.45, 0.20))
+    # v15：变身后补第三圈高速环，三圈速度各不相同，只能靠冲刺穿间隙
+    if transformed:
+        for i in 10:
+            var a4 := TAU * float(i) / 10.0 + 0.61
+            _shoot_angle(a4, 430.0, 12.0, 6.0, Color(1.0, 0.86, 0.52))
     game.fx.ring(position, Color(1.0, 0.62, 0.26), 150.0, 0.5)
     game.play_sfx("explode")
     game.shake(8.0)
@@ -459,10 +638,24 @@ func _boss_eye(delta: float, dir: Vector2) -> void:
             summon_cd = 8.0
             _summon(3)
 
+    # v15 变身技：四向十字凝视光束，缓慢旋转，把房间切成一格一格
+    if transformed:
+        beam_cd -= delta
+        if beam_cd <= 0.0 and laser_state == 0:
+            beam_cd = 8.6
+            beam_t = 2.3
+            beam_count = 4
+            beam_angle = dir.angle()
+            game.play_sfx("boss")
+            game.shake(9.0)
+            game.fx.ring(position, Color(0.66, 0.40, 1.0), 200.0, 0.55, 6.0)
+
 
 ## v13：三处裂隙在玩家脚边读秒，封掉“站桩对枪”的选项
 func _rift() -> void:
-    for i in 3:
+    # v15：变身后裂隙扩到五处，整间房几乎没有安全空地
+    var n := 5 if transformed else 3
+    for i in n:
         var p: Vector2 = player.position + Vector2(randf_range(-64.0, 64.0), randf_range(-52.0, 52.0))
         p.x = clampf(p.x, GameConfig.ROOM_RECT.position.x + 40.0, GameConfig.ROOM_RECT.end.x - 40.0)
         p.y = clampf(p.y, GameConfig.ROOM_RECT.position.y + 40.0, GameConfig.ROOM_RECT.end.y - 40.0)
@@ -580,10 +773,36 @@ func _keep_inside() -> void:
 func take_damage(amount: float, dir: Vector2 = Vector2.ZERO) -> void:
     if dead:
         return
+    # v15：变身演出期间无敌，子弹打上去只溅火花，读起来是“打不动”
+    if morph_t > 0.0:
+        if game != null:
+            game.fx.spark(position + Vector2(randf_range(-radius, radius), randf_range(-radius, radius)),
+                    Color(1.0, 0.86, 0.60), 3, 150.0)
+        return
+    # v15：核心暴露窗口是唯一的爆发期，其余时间首领硬得明显
+    if transformed:
+        amount *= 1.82 if core_open else 0.72
     hp -= amount
     flash = 1.0
     if game != null:
         game.damage_dealt += amount
+    # v15：暴露窗口内打够 9% 总血 → 打断核心，首领硬直 1.1 秒
+    if transformed and core_open and hp > 0.0:
+        core_dmg += amount
+        if core_dmg >= max_hp * 0.09 and stun_t <= 0.0:
+            stun_t = 1.15
+            core_open = false
+            core_t = 0.0
+            core_cd = 6.0
+            if game != null:
+                game.play_sfx("explode")
+                game.shake(15.0)
+                game.hitstop(0.065)
+                game.fx.ring(position, Color(1.0, 0.95, 0.72), radius + 62.0, 0.5, 6.0)
+                game.fx.burst(position, Color(1.0, 0.90, 0.60), 26, 340.0, 3.4)
+                game.fx.label(position + Vector2(0.0, -radius - 40.0), "核心打断！",
+                        Color(1.0, 0.93, 0.55))
+                game.hint_msg("核心打断　·　首领硬直 1.1 秒　全力输出", 1.7)
     if hp <= 0.0:
         hp = 0.0
         _die()
@@ -624,6 +843,18 @@ func _draw() -> void:
         var p := Vector2(cos(a), sin(a)) * (radius + 9.0)
         draw_circle(p, 3.2, Color(1.0, 0.95, 0.85, 0.30))
 
+    # v15：变身演出——体内裂开一道光，撑到全身
+    if morph_t > 0.0:
+        var mp: float = 1.0 - morph_t / 1.15
+        draw_circle(Vector2.ZERO, radius * (0.70 + 0.85 * mp), Color(1.0, 0.95, 0.80, 0.14 + 0.22 * mp))
+        draw_arc(Vector2.ZERO, radius * (1.0 + 1.7 * mp), 0.0, TAU, 48,
+                Color(1.0, 0.88, 0.62, 0.80), 5.0, true)
+        for i in 10:
+            var ca: float = TAU * float(i) / 10.0 + wobble * 0.5
+            var cd := Vector2(cos(ca), sin(ca))
+            draw_line(cd * radius * 0.35, cd * radius * (0.55 + 1.15 * mp),
+                    Color(1.0, 0.72, 0.42, 0.55), 2.0, true)
+
     # 激光
     if laser_state == 1:
         var warn := Color(1.0, 0.35, 0.35, 0.28 + 0.18 * sin(wobble * 6.0))
@@ -636,6 +867,16 @@ func _draw() -> void:
 
     if charge_state == 1:
         draw_arc(Vector2.ZERO, radius + 16.0, 0.0, TAU, 36, Color(1, 1, 1, 0.5), 4.0, true)
+
+    # v15：变身技——旋转光束，宽到能看清轨迹，旋转方向逼玩家绕圈走位
+    if beam_t > 0.0:
+        var bfade: float = clampf(beam_t / 0.30, 0.0, 1.0)
+        for i in beam_count:
+            var ba: float = beam_angle + TAU * float(i) / float(beam_count)
+            var bd := Vector2(cos(ba), sin(ba))
+            draw_line(Vector2.ZERO, bd * 1000.0, Color(rage_tint.r, rage_tint.g, rage_tint.b, 0.26 * bfade), 30.0, true)
+            draw_line(Vector2.ZERO, bd * 1000.0, Color(rage_tint.r, rage_tint.g, rage_tint.b, 0.80 * bfade), 13.0, true)
+            draw_line(Vector2.ZERO, bd * 1000.0, Color(1, 1, 1, 0.92 * bfade), 4.0, true)
 
     # v11：震地冲击波——一圈圈往外推，宽度足够看出“墙”
     for w in waves:
@@ -687,18 +928,55 @@ func _draw() -> void:
     var frame_n := int(anim_phase) % 4
     if charge_state == 1 or laser_state == 1 or quake_charge > 0.0 or tether_warn > 0.0:
         frame_n = 1          # 所有读条前摇统一用压扁帧
-    if not GameArt.blit_frame(self, art_id, "f", frame_n, Vector2.ZERO, size, tint, flip):
-        if not GameArt.blit_flip(self, art_id, Vector2.ZERO, size, tint, flip):
-            _draw_body(col)
-    draw_arc(Vector2.ZERO, radius, 0.0, TAU, 40, Color(0.05, 0.03, 0.06, 0.75), 3.0, true)
+    # 变身形态的石头本身很暗，抬 16% 亮度才看得出纹理和轮廓
+    if transformed:
+        tint = Color(tint.r * 1.16, tint.g * 1.16, tint.b * 1.16, tint.a)
+    var drawn := GameArt.blit_frame(self, art_id, "f", frame_n, Vector2.ZERO, size, tint, flip)
+    if not drawn:
+        drawn = GameArt.blit_flip(self, art_id, Vector2.ZERO, size, tint, flip)
+    if not drawn:
+        _draw_body(col)
+        # 只有程序化绘制的圆形本体才需要这圈描边；有贴图时画上去会像个“靶环”
+        draw_arc(Vector2.ZERO, radius, 0.0, TAU, 40,
+                Color(1.0, 0.42, 0.24, 0.85) if transformed else Color(0.05, 0.03, 0.06, 0.75), 3.0, true)
+    # v15：变身后浮三颗核心，暴露时金光乱闪，没暴露时只剩暗蓝，肉眼就能判断能不能打
+    if transformed and morph_t <= 0.0:
+        var core_col := Color(1.0, 0.88, 0.46) if core_open else Color(0.48, 0.56, 0.74)
+        var cpulse: float = 1.0 + 0.20 * sin(wobble * (9.0 if core_open else 2.6))
+        for i in 3:
+            var ka: float = -wobble * 1.3 + TAU * float(i) / 3.0
+            var cp := Vector2(cos(ka), sin(ka)) * (radius + 48.0)
+            draw_circle(cp, 9.0 * cpulse, Color(core_col.r, core_col.g, core_col.b, 0.18))
+            draw_circle(cp, 5.0 * cpulse, core_col)
+            draw_circle(cp, 2.2 * cpulse, Color(1, 1, 1, 0.92))
+            if core_open:
+                draw_arc(cp, 10.5 * cpulse, 0.0, TAU, 18, Color(1.0, 0.96, 0.72, 0.65), 1.4, true)
+        if core_open:
+            draw_arc(Vector2.ZERO, radius + 76.0, 0.0, TAU, 48,
+                    Color(1.0, 0.86, 0.45, 0.26 + 0.20 * sin(wobble * 8.0)), 2.5, true)
+    var body_edge := Color(1.0, 0.42, 0.24, 0.85) if transformed else Color(0.05, 0.03, 0.06, 0.75)
+    if not drawn:
+        draw_arc(Vector2.ZERO, radius, 0.0, TAU, 40, body_edge, 3.0, true)
+
+    # v15：核心打断后的硬直——头顶转三颗星，一眼看得出「现在可以白打它」
+    if stun_t > 0.0:
+        for si in 3:
+            var sa: float = wobble * 2.4 + TAU * float(si) / 3.0
+            var sp := Vector2(cos(sa) * radius * 0.60, -radius * 1.05 + sin(sa) * 12.0)
+            draw_circle(sp, 4.2, Color(1.0, 0.96, 0.62, 0.92))
+            draw_arc(sp, 7.5, sa, sa + PI, 10, Color(1.0, 0.90, 0.55, 0.55), 1.6, true)
 
     # 血条
-    var w := radius * 3.0
-    var p2 := clampf(hp / max_hp, 0.0, 1.0)
-    var y := -maxf(radius * 5.4, 216.0) * 0.5 - 18.0
-    draw_rect(Rect2(-w * 0.5, y, w, 9.0), Color(0, 0, 0, 0.7))
-    draw_rect(Rect2(-w * 0.5, y, w * p2, 9.0), Color(1.0, 0.30, 0.40))
-    draw_rect(Rect2(-w * 0.5, y, w, 9.0), Color(1, 1, 1, 0.35), false, 1.0)
+    if show_hp:
+        var w := radius * 3.0
+        var p2 := clampf(hp / max_hp, 0.0, 1.0)
+        var y := -maxf(radius * 5.4, 216.0) * 0.5 - 18.0
+        draw_rect(Rect2(-w * 0.5, y, w, 9.0), Color(0, 0, 0, 0.7))
+        var hp_col := Color(1.0, 0.30, 0.40)
+        if transformed:
+            hp_col = Color(1.0, 0.92, 0.55) if core_open else Color(0.78, 0.26, 0.42)
+        draw_rect(Rect2(-w * 0.5, y, w * p2, 9.0), hp_col)
+        draw_rect(Rect2(-w * 0.5, y, w, 9.0), Color(1, 1, 1, 0.35), false, 1.0)
 
 
 ## 三个首领三种体型

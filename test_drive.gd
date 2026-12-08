@@ -56,7 +56,7 @@ func _ready() -> void:
                 v7_fields = false
     _ok(v7_fields, "武器补齐 元素/连锁/爆炸/暴击 字段")
     _ok(GameData.RARITY_DPS.size() == 5, "五档稀有度 DPS 基准")
-    _ok(GameData.AFFIXES.size() == 4, "四种精英词缀")
+    _ok(GameData.AFFIXES.size() >= 4, "精英词缀至少四种：%d" % GameData.AFFIXES.size())
     _ok(GameData.UPGRADES.size() == 23, "强化总数 23：%d" % GameData.UPGRADES.size())
     _ok(GameData.weapon_dps("pistol") > 0.0, "weapon_dps 可计算")
     var all_char_perk := true
@@ -123,6 +123,12 @@ func _ready() -> void:
     _ok(normal.x != 999, "存在普通房")
     game._enter_room(normal, Vector2i.RIGHT, false)
     await get_tree().physics_frame
+    # v17：普通房可能配了第二 / 三波，这段测的是单波清房，先把波次压成一波
+    var nd: Dictionary = game.dungeon.rooms[normal]
+    nd.erase("wave2")
+    nd.erase("wave3")
+    nd["wave_total"] = 1
+    nd["wave_index"] = 1
     var n_enemies := get_tree().get_nodes_in_group("enemy").size()
     _ok(n_enemies >= 3, "普通房刷怪：%d" % n_enemies)
     _ok(game.enemies_left == n_enemies, "enemies_left 对齐")
@@ -248,8 +254,8 @@ func _ready() -> void:
         game._enter_room(altar, Vector2i.RIGHT, false)
         await get_tree().physics_frame
         var ai: Array = game.dungeon.rooms[altar]["items"]
-        _ok(ai.size() == 2, "祭坛两个货位")
-        if ai.size() == 2:
+        _ok(ai.size() == 3, "祭坛三个货位（血祭 / 馈赠 / 淬炼）")
+        if ai.size() == 3:
             game.gold = 300
             game.player.hp = game.player.max_hp
             var maxhp0: float = game.player.max_hp
@@ -378,10 +384,16 @@ func _ready() -> void:
                     best = d2
                     slime2 = e
     if warden != null and slime2 != null:
+        # 上一段打死精英可能留下 hitstop / 慢动作：time_scale 被压住时
+        # ward_cd 两帧内减不到 0，套盾断言会随机挂。先把时间轴拉回正常
+        game._hitstop_until = 0
+        game._slow_until = 0
+        Engine.time_scale = 1.0
         # 同伴被走位推开会让“230 范围内有同伴”变成运气题：直接摆到结盾者身边
         slime2.position = warden.position + Vector2(40.0, 0.0)
         slime2.shield = 0.0
         warden.ward_cd = 0.0
+        await get_tree().physics_frame
         await get_tree().physics_frame
         await get_tree().physics_frame
         _ok(float(slime2.shield) > 0.0, "结盾者给同伴套盾：%.0f" % float(slime2.shield))
@@ -432,6 +444,8 @@ func _ready() -> void:
         await get_tree().physics_frame
         _ok(int(b.phase) == 2, "首领进入第 2 阶段")
         _ok(game.white_flash > 0.0, "阶段切换白闪")
+        # v15：半血同时触发变身演出，这里跳过 1.15 秒无敌，模拟玩家把它打进第二形态后继续输出
+        b.morph_t = 0.0
         b.hp = 1.0
         b.take_damage(99999.0)
     await get_tree().physics_frame
@@ -597,6 +611,14 @@ func _ready() -> void:
         game.on_barrel_destroyed(bp)
         _ok((cur_data["barrels_gone"] as Array).has(bp), "炸掉的容器位置已记录")
     _ok(cur_data.has("traps"), "房间数据带 traps")
+
+    # v16：地刺必须画在角色下面（Traps 层在 Entities 之前）
+    _ok(game.traps_layer != null and game.traps_layer.get_index() < game.entities.get_index(),
+            "地刺层排在实体层之前，不会盖住角色")
+    var tprobe = load("res://scripts/spike_trap.gd").new()
+    game.traps_layer.add_child(tprobe)
+    _ok(tprobe.get_parent() == game.traps_layer, "地刺实测挂在 Traps 层")
+    tprobe.queue_free()
 
     # 小地图：通关亮色 / 未探索暗色 / 特殊房固定色
     var mm = load("res://scripts/minimap.gd")
@@ -766,6 +788,10 @@ func _ready() -> void:
     _ok(v13_rooms >= 2, "地图里新增 %d 间挑战/陷阱/休息房" % v13_rooms)
     _ok(dg._make_challenge_spawns().size() >= 4 and dg._make_challenge_wave2().size() >= 5,
             "挑战房两波共 %.0f 只" % (dg._make_challenge_spawns().size() + dg._make_challenge_wave2().size()))
+    var w3: Array = dg._make_wave_for(4, 3)
+    _ok(w3.size() >= 2 and w3.size() <= 5 and bool(w3[0].get("elite", false))
+            and bool(w3[1].get("elite", false)),
+            "第三波生成：%d 只，前两只精英" % w3.size())
     _ok(dg._make_trap_room_traps().size() >= 6, "陷阱房地刺 %d 根" % dg._make_trap_room_traps().size())
 
     # 休息房泉水：回血三成 + 能量体力拉满
@@ -796,6 +822,8 @@ func _ready() -> void:
     var gen_ok := true
     var pos_ok := true
     var seen_new := {}
+    var wave2_rooms := 0
+    var wave3_rooms := 0
     for f in 40:
         var dgi = dgc.new()
         dgi.generate(1 + f % 3)
@@ -823,8 +851,20 @@ func _ready() -> void:
             for sp in rd.get("wave2", []):
                 if not sp.has("pos") or not GameConfig.ROOM_RECT.has_point(sp["pos"]):
                     pos_ok = false
+            for sp in rd.get("wave3", []):
+                if not sp.has("pos") or not GameConfig.ROOM_RECT.has_point(sp["pos"]):
+                    pos_ok = false
+            # 波数标记必须和实际配的波次对得上，免得 _check_clear 数错波
+            var wt := 1 + (1 if rd.has("wave2") else 0) + (1 if rd.has("wave3") else 0)
+            if int(rd.get("wave_total", 1)) != wt:
+                gen_ok = false
+            if rd.has("wave3"):
+                wave3_rooms += 1
+            if rd.has("wave2"):
+                wave2_rooms += 1
     _ok(gen_ok, "40 层随机生成：挑战两波 / 陷阱地刺 / 休息泉水数据完整")
-    _ok(pos_ok, "所有刷怪点都在房间范围内")
+    _ok(pos_ok, "所有刷怪点（含第二、第三波）都在房间范围内")
+    _ok(wave2_rooms > 0, "随机生成里出现多波房：第二波 %d 间 / 第三波 %d 间" % [wave2_rooms, wave3_rooms])
     _ok(seen_new.size() == 3, "挑战 / 陷阱 / 休息三种房间都会出现")
 
     game.back_to_menu()
@@ -874,6 +914,307 @@ func _ready() -> void:
 
     _ok(game.damage_dealt > 0.0, "本局输出统计累计 %.0f" % game.damage_dealt)
     _ok(game.fx.has_method("label"), "特效层支持文字飘字")
+
+    # ---------- v15：首领二阶段变身 / 核心暴露 / 完美闪避增伤 ----------
+    var morph_probe = load("res://scenes/boss.tscn").instantiate()
+    game.entities.add_child(morph_probe)
+    morph_probe.game = game
+    morph_probe.player = game.player
+    morph_probe.setup(1)
+    morph_probe.intro = 0.0
+    _ok(not morph_probe.transformed and morph_probe.morph_t <= 0.0, "首领开局处于第一阶段")
+    morph_probe.take_damage(morph_probe.max_hp * 0.52, Vector2.ZERO)
+    morph_probe._physics_process(0.05)
+    _ok(morph_probe.transformed, "血量过半触发二阶段变身")
+    _ok(str(morph_probe.art_id) == "boss_guardian_rage",
+            "变身后切狂暴立绘：%s" % morph_probe.art_id)
+    _ok(morph_probe.morph_t > 0.0 and morph_probe.waves.size() > 0,
+            "变身演出 %.2f 秒并连放冲击波" % morph_probe.morph_t)
+    var mb_hp: float = morph_probe.hp
+    morph_probe.take_damage(500.0, Vector2.ZERO)
+    _ok(absf(morph_probe.hp - mb_hp) < 0.01, "变身演出期间无敌，挡下 500 点伤害")
+    _ok(morph_probe.has_method("_begin_morph") and morph_probe.has_method("_tick_morph")
+            and morph_probe.has_method("_tick_core") and morph_probe.has_method("_tick_beams"),
+            "变身 / 核心窗口 / 旋转光束接口齐全")
+
+    # 核心暴露窗口：暴露期承伤 ×1.82，闭合期 ×0.72
+    morph_probe.morph_t = 0.0
+    morph_probe.core_open = false
+    morph_probe.core_cd = 0.0
+    morph_probe._tick_core(0.01)
+    _ok(morph_probe.core_open and morph_probe.core_t > 2.0,
+            "核心暴露窗口 %.2f 秒" % morph_probe.core_t)
+    morph_probe.hp = morph_probe.max_hp
+    var mc0: float = morph_probe.hp
+    morph_probe.take_damage(100.0, Vector2.ZERO)
+    var mc_open_dmg: float = mc0 - morph_probe.hp
+    morph_probe.core_open = false
+    morph_probe.hp = morph_probe.max_hp
+    mc0 = morph_probe.hp
+    morph_probe.take_damage(100.0, Vector2.ZERO)
+    var mc_shut_dmg: float = mc0 - morph_probe.hp
+    _ok(absf(mc_open_dmg - 182.0) < 1.0 and absf(mc_shut_dmg - 72.0) < 1.0,
+            "暴露期 100→%.0f，闭合期 100→%.0f" % [mc_open_dmg, mc_shut_dmg])
+
+    # 暴露窗口内打够 9% 总血 → 打断核心，首领硬直
+    morph_probe.core_open = true
+    morph_probe.core_t = 3.0
+    morph_probe.core_dmg = 0.0
+    morph_probe.stun_t = 0.0
+    morph_probe.hp = morph_probe.max_hp
+    morph_probe.take_damage(morph_probe.max_hp * 0.06, Vector2.ZERO)
+    _ok(morph_probe.stun_t > 0.0,
+            "暴露期打够 9%% 总血打断核心，硬直 %.2f 秒" % morph_probe.stun_t)
+    morph_probe.queue_free()
+
+    # 三套狂暴立绘与 10 种小怪 / 4 个职业立绘都已导入
+    var rage_ok := true
+    for nm in ["boss_guardian_rage", "boss_twins_rage", "boss_eye_rage"]:
+        if not GameArt.has(nm) or GameArt.frame(nm, "f", 1) == null:
+            rage_ok = false
+    _ok(rage_ok, "三个首领的狂暴形态贴图齐全")
+    var en_art_ok := true
+    for k in GameData.ENEMIES.keys():
+        if not GameArt.has("enemy_" + str(k)):
+            en_art_ok = false
+    _ok(en_art_ok, "%d 种小怪立绘齐全" % GameData.ENEMIES.size())
+    var ch_art_ok := true
+    for ch in GameData.CHARACTERS:
+        if not GameArt.has("player_" + str(ch.get("id", "knight"))):
+            ch_art_ok = false
+    _ok(ch_art_ok, "四个职业立绘齐全")
+
+    if game.player != null:
+        game.player.dodge_buff_t = 0.0
+        var pdm0: float = game.player.dm()
+        game.perfect_dodge()
+        _ok(game.player.dodge_buff_t > 2.5, "完美闪避给 3 秒增伤窗口")
+        _ok(game.player.dm() > pdm0 * 1.2,
+                "增伤期间伤害乘子 %.2f → %.2f" % [pdm0, game.player.dm()])
+        Engine.time_scale = 1.0
+    else:
+        _ok(false, "完美闪避增伤测试缺少玩家")
+
+    # v16：多波次真实流程——第一波清空立刻刷第二波、不开门，第三波同理
+    var wave_room: Dictionary = game.dungeon.rooms[game.current_cell]
+    var wave_backup: Dictionary = wave_room.duplicate(true)
+    wave_room["wave_total"] = 3
+    wave_room["wave_index"] = 1
+    wave_room["wave2"] = [{"kind": "slime", "pos": Vector2(620, 330), "elite": false}]
+    wave_room["wave3"] = [{"kind": "slime", "pos": Vector2(660, 330), "elite": true},
+            {"kind": "slime", "pos": Vector2(700, 330), "elite": false}]
+    wave_room["cleared"] = false
+    game.enemies_left = 0
+    game._check_clear()
+    _ok(game.enemies_left == 1 and not bool(wave_room["cleared"])
+            and int(wave_room["wave_index"]) == 2, "第一波清空：刷第二波、不开门")
+    game.enemies_left = 0
+    game._check_clear()
+    _ok(game.enemies_left == 2 and not bool(wave_room["cleared"])
+            and int(wave_room["wave_index"]) == 3, "第二波清空：刷第三波、仍不开门")
+    game.enemies_left = 0
+    game._check_clear()
+    _ok(bool(wave_room["cleared"]), "最后一波清空才真正开门")
+    game._clear_entities()
+    game.dungeon.rooms[game.current_cell] = wave_backup
+    game.enemies_left = 0
+
+    # ---------- v17：元素地板 / 精英词缀扩充 / 武器淬炼 ----------
+    var zdg = load("res://scripts/dungeon.gd").new()
+    zdg.generate(2)
+    var zok := true
+    var zcount := 0
+    for c in zdg.rooms:
+        var zrd: Dictionary = zdg.rooms[c]
+        for z in zrd.get("zones", []):
+            zcount += 1
+            if not (str(z["kind"]) in ["oil", "water", "ice", "bog"]):
+                zok = false
+            if not GameConfig.ROOM_RECT.has_point(z["pos"]):
+                zok = false
+            if float(z["radius"]) < 60.0 or float(z["radius"]) > 96.0:
+                zok = false
+    zdg = null
+    _ok(zok and zcount > 0, "元素地板生成：%d 块，种类 / 位置 / 半径合法" % zcount)
+
+    # 油污被火弹点成火海
+    var fz = load("res://scripts/floor_zone.gd").new()
+    game.zones_layer.add_child(fz)
+    fz.game = game
+    fz.setup("oil", 80.0, 0.0)
+    fz.position = Vector2(640, 330)
+    var fb = load("res://scenes/bullet.tscn").instantiate()
+    game.entities.add_child(fb)
+    fb.game = game
+    fb.setup(Vector2.RIGHT, {"speed": 0.0, "radius": 6.0, "color": Color(1, 1, 1),
+            "pierce": 0, "behavior": "normal", "life": 1.0, "element": "fire"}, 10.0, true, game)
+    fb.global_position = Vector2(640, 330)
+    fz._scan_bullets()
+    _ok(fz.burning > 0.0 and fz.form() == "fire", "火弹点燃油污：地板转成火海")
+    fz.queue_free()
+    fb.queue_free()
+
+    # 水洼被电弹导通
+    var wz = load("res://scripts/floor_zone.gd").new()
+    game.zones_layer.add_child(wz)
+    wz.game = game
+    wz.setup("water", 80.0, 0.0)
+    wz.position = Vector2(640, 330)
+    var eb = load("res://scenes/bullet.tscn").instantiate()
+    game.entities.add_child(eb)
+    eb.game = game
+    eb.setup(Vector2.RIGHT, {"speed": 0.0, "radius": 6.0, "color": Color(1, 1, 1),
+            "pierce": 0, "behavior": "normal", "life": 1.0, "element": "shock"}, 10.0, true, game)
+    eb.global_position = Vector2(640, 330)
+    wz._scan_bullets()
+    _ok(wz.charged > 0.0, "电弹击穿水洼：整片水域导电")
+    wz.queue_free()
+    eb.queue_free()
+
+    # 词缀表扩充
+    _ok(GameData.AFFIXES.size() >= 9, "精英词缀扩到 %d 种" % GameData.AFFIXES.size())
+    var affix_all := true
+    for k in GameData.AFFIXES.keys():
+        var ad: Dictionary = GameData.AFFIXES[k]
+        if not ad.has("name") or not ad.has("color"):
+            affix_all = false
+    _ok(affix_all, "每条词缀都带名字与颜色")
+
+    # 分裂词缀：死亡分裂 2 只，清房计数同步
+    await get_tree().process_frame
+    await get_tree().process_frame
+    game.enemies_left = 5
+    var split_en = load("res://scenes/enemy.tscn").instantiate()
+    game.entities.add_child(split_en)
+    split_en.game = game
+    split_en.player = game.player
+    split_en.setup("slime", true)
+    split_en.affix = "split"
+    split_en.hp = 1.0
+    var en_before := get_tree().get_nodes_in_group("enemy").size()
+    split_en.take_damage(999.0)
+    await get_tree().process_frame
+    var en_after := get_tree().get_nodes_in_group("enemy").size()
+    _ok(en_after == en_before + 1 and game.enemies_left == 6,
+            "分裂词缀：%d→%d 只，清房计数 5→%d" % [en_before, en_after, game.enemies_left])
+
+    # 结盾词缀：护盾先于血量被扣
+    var sh_en = load("res://scenes/enemy.tscn").instantiate()
+    game.entities.add_child(sh_en)
+    sh_en.game = game
+    sh_en.player = game.player
+    sh_en.setup("slime", false)
+    sh_en.shield = 40.0
+    var hp0: float = sh_en.hp
+    sh_en.take_damage(30.0)
+    _ok(sh_en.hp == hp0 and sh_en.shield < 40.0, "结盾：伤害先扣盾，血量不掉")
+
+    # 武器淬炼：扣钱 + 叠层 + 附元素，封顶 3 层
+    var plr = game.player
+    plr.forge_level = 0
+    plr.weapon_element = ""
+    game.gold = 300
+    var fit := {"kind": "altar_forge", "pos": Vector2(640, 330), "price": 90, "taken": false}
+    game._altar_forge(fit)
+    _ok(plr.forge_level == 1 and plr.weapon_element != "" and game.gold == 210,
+            "祭坛淬炼：扣 90 金币，武器 +1 层并附%s元素" % str(plr.weapon_element))
+    game._altar_forge(fit)
+    game._altar_forge(fit)
+    var lv_full: int = plr.forge_level
+    var g_before: int = game.gold
+    game._altar_forge(fit)
+    _ok(lv_full == 3 and plr.forge_level == 3 and game.gold == g_before,
+            "淬炼封顶 3 层，满层后不再扣钱")
+
+    # ---------- v18：局外成长 ----------
+    _ok(GameData.META_PERKS.size() == 3, "魂火天赋三条：%d" % GameData.META_PERKS.size())
+    _ok(GameData.soul_reward(20, 3, "A") == 45,
+            "魂火结算 3 层 20 杀 A 级 = %d" % GameData.soul_reward(20, 3, "A"))
+
+    game.soul = 200
+    game.perk_levels = {"vigor": 0, "edge": 0, "greed": 0}
+    var buy_ok: bool = game.buy_perk("vigor")
+    _ok(buy_ok and game.perk_level("vigor") == 1 and game.soul == 140,
+            "买一级坚韧：魂火 200→%d，等级 %d" % [game.soul, game.perk_level("vigor")])
+
+    game.soul = 10
+    var poor_ok: bool = game.buy_perk("edge")
+    _ok(not poor_ok and game.perk_level("edge") == 0, "魂火不足时买不动")
+
+    # 开局注入
+    game.soul = 999
+    game.perk_levels = {"vigor": 1, "edge": 1, "greed": 1}
+    game._refresh_meta()
+    var meta_p = load("res://scenes/player.tscn").instantiate()
+    meta_p.game = game
+    game.entities.add_child(meta_p)
+    meta_p.setup(GameData.CHARACTERS[0])
+    var base_hp: float = float(GameData.CHARACTERS[0]["hp"])
+    game.gold = 0
+    game._apply_meta(meta_p)
+    _ok(is_equal_approx(meta_p.max_hp, base_hp + 8.0),
+            "坚韧：生命 %.0f → %.0f" % [base_hp, meta_p.max_hp])
+    _ok(meta_p.dmg_mult > 1.05, "锋锐：伤害倍率 x%.2f" % meta_p.dmg_mult)
+    _ok(game.gold == 30, "贪婪：起始金币 %d" % game.gold)
+    meta_p.queue_free()
+    game.perk_levels = {"vigor": 0, "edge": 0, "greed": 0}
+    game._refresh_meta()
+
+    # ---------- v18：隐藏宝库 ----------
+    var dgn = load("res://scripts/dungeon.gd").new()
+    var found_vault := false
+    for i in 40:
+        dgn.generate(2)
+        if bool(dgn.has_vault):
+            found_vault = true
+            break
+    _ok(found_vault, "40 次生成里出现隐藏宝库")
+    if found_vault:
+        var vdata: Dictionary = dgn.rooms[dgn.crack_from + dgn.crack_dir]
+        _ok(str(vdata["type"]) == "vault" and bool(vdata["hidden"]), "宝库房型 vault / hidden")
+        _ok((vdata["items"] as Array).size() == 2 and int(vdata["vault_gold"]) > 0,
+                "宝库两个宝箱 + %d 金币" % int(vdata["vault_gold"]))
+        game.dungeon = dgn
+        game.current_cell = dgn.crack_from
+        game.crack_broken = false
+        _ok(game._crack_closed(dgn.crack_from, dgn.crack_dir), "锚点房朝宝库那面是裂痕墙（封闭）")
+        var other_dir := Vector2i.DOWN
+        if dgn.crack_dir == Vector2i.DOWN:
+            other_dir = Vector2i.UP
+        _ok(not game._crack_closed(dgn.crack_from, other_dir), "其它方向不受影响")
+        game.gold = 100
+        game._break_crack()
+        _ok(game.crack_broken and game.gold == 60, "凿墙：金币 100→%d，墙已开" % game.gold)
+        _ok(not game._crack_closed(dgn.crack_from, dgn.crack_dir), "砸开后这面不再是封闭门")
+        _ok(game._crack_side_dir() == Vector2i.ZERO, "墙破后不再提示交互")
+    dgn = null
+
+    game._clear_entities()
+    game.enemies_left = 0
+
+    # ---------- v19：自动拾取与掉落物缩放 ----------
+    var pk2 = load("res://scripts/pickup.gd")
+    _ok(float(pk2.DRAW_SCALE) <= 0.62 and float(pk2.AUTO_RADIUS) >= 80.0,
+            "掉落物缩到 %.2f 倍，吸附半径 %.0fpx" % [float(pk2.DRAW_SCALE), float(pk2.AUTO_RADIUS)])
+
+    game.player.energy = 10.0
+    var ap_e = load("res://scenes/pickup.tscn").instantiate()
+    ap_e.position = game.player.global_position + Vector2(62, 0)
+    ap_e.setup("energy", game, "", 30.0)
+    game.entities.add_child(ap_e)
+    await get_tree().create_timer(0.5).timeout
+    _ok(not is_instance_valid(ap_e) and game.player.energy > 12.0,
+            "自动拾取：62px 外的能量球自己飞过来，能量 10→%d" % int(game.player.energy))
+
+    var ap_w = load("res://scenes/pickup.tscn").instantiate()
+    ap_w.position = game.player.global_position + Vector2(62, 0)
+    ap_w.setup("weapon", game, "pistol", 0.0)
+    game.entities.add_child(ap_w)
+    await get_tree().create_timer(0.5).timeout
+    _ok(is_instance_valid(ap_w) and not bool(ap_w.taken),
+            "武器不自动吸：仍要玩家按 E 决定换不换枪")
+    if is_instance_valid(ap_w):
+        ap_w.queue_free()
 
     game.back_to_menu()
     await get_tree().process_frame

@@ -9,6 +9,7 @@ const PICKUP_SCENE := preload("res://scenes/pickup.tscn")
 const BARREL_SCENE := preload("res://scenes/barrel.tscn")
 const ZONE_SCRIPT := preload("res://scripts/zone.gd")
 const TRAP_SCRIPT := preload("res://scripts/spike_trap.gd")
+const FLOOR_SCRIPT := preload("res://scripts/floor_zone.gd")
 const DUNGEON_SCRIPT := preload("res://scripts/dungeon.gd")
 
 const SFX := {
@@ -30,6 +31,8 @@ const SFX := {
 @onready var world: Node2D = $World
 @onready var room_view: Node2D = $World/RoomView
 @onready var room_physics: Node2D = $World/RoomPhysics
+@onready var zones_layer: Node2D = $World/Zones
+@onready var traps_layer: Node2D = $World/Traps
 @onready var entities: Node2D = $World/Entities
 @onready var fx: Node2D = $World/FX
 @onready var turrets: Node2D = $World/Turrets
@@ -71,6 +74,14 @@ var best_floor := 0
 var best_kills := 0
 var total_runs := 0
 
+# ---- v18：局外成长（魂火天赋，跨局保留） ----
+var soul := 0
+var perk_levels := {"vigor": 0, "edge": 0, "greed": 0}
+var meta_gold_mult := 1.0
+var last_soul_gain := 0
+var _soul_banked := false
+var hovered_perk := -1
+
 var _pending_upgrade := false
 var _exploding := false
 var _slow_until := 0
@@ -98,6 +109,10 @@ var _shop_cd := 0.0
 var _sfx_i := 0
 var _players: Array = []
 var _dead_handled := false
+
+# ---- v18：隐藏宝库的裂痕墙 ----
+const CRACK_PRICE := 40
+var crack_broken := false
 
 
 func _ready() -> void:
@@ -217,11 +232,14 @@ func perfect_dodge() -> void:
         player.add_energy(18.0)
         # v13：完美闪避同时补一点点护盾，让“贴着弹幕擦过去”成为可循环的防守收益
         player.add_shield(9.0)
+        # v15：再给 3 秒 25% 增伤，攻守两端都奖励“敢贴脸”
+        player.dodge_buff_t = 3.0
         fx.ring(player.global_position, Color(0.55, 0.95, 1.0), 96.0, 0.36)
         fx.ring(player.global_position, Color(0.62, 0.82, 1.0), 64.0, 0.26, 2.0)
         fx.burst(player.global_position, Color(0.65, 0.95, 1.0), 12, 220.0, 2.2)
         fx.spark(player.global_position, Color(0.70, 0.96, 1.0), 10, 260.0)
-    hint_msg("完美闪避　＋18 能量　＋9 护盾", 1.2)
+        fx.label(player.global_position + Vector2(0.0, -34.0), "增伤 25%", Color(1.0, 0.90, 0.55))
+    hint_msg("完美闪避　＋18 能量　＋9 护盾　＋25% 伤害", 1.4)
 
 
 ## 护盾被击碎：向四周爆一圈冲击，把贴脸的怪推开一点
@@ -410,11 +428,30 @@ func _check_items(_delta: float) -> void:
             interact_text = "血祭：生命上限 -25%　→　伤害 +18%"
         elif str(item["kind"]) == "altar_gold":
             interact_text = "祭坛馈赠（随机强化）　%d 金币" % int(item.get("price", 0))
+        elif str(item["kind"]) == "altar_forge":
+            if player != null and player.forge_level >= 3:
+                interact_text = "淬炼：本局武器已满 3 层"
+            else:
+                interact_text = "武器淬炼（伤害 +12%% / 射速 +6%%　第 %d 层）　%d 金币" % [
+                    player.forge_level + 1 if player != null else 1, int(item.get("price", 90))]
         else:
             var price := int(item.get("price", 0))
             var afford: bool = gold >= price
             interact_text = "%s　%d 金币%s" % [
                 _item_label(item), price, "" if afford else "（不足）"]
+
+    # 3) 裂痕墙：站到那道缝前才会亮出交互
+    var cd: Vector2i = _crack_side_dir()
+    if cd != Vector2i.ZERO:
+        var gp: Vector2 = _crack_gap_center(current_cell, cd)
+        var gd: float = player.global_position.distance_to(gp)
+        if gd < 84.0 and gd < best_d:
+            best_d = gd
+            _iact_kind = "crack"
+            _iact_item = {}
+            _iact_node = null
+            var ok: bool = gold >= CRACK_PRICE
+            interact_text = "凿开裂痕墙　%d 金币%s" % [CRACK_PRICE, "" if ok else "（不足）"]
 
 
 func _do_interact() -> void:
@@ -423,6 +460,8 @@ func _do_interact() -> void:
             _iact_node.collect()
     elif _iact_kind == "item" and not _iact_item.is_empty():
         _use_item(dungeon.rooms[current_cell], _iact_item)
+    elif _iact_kind == "crack":
+        _break_crack()
     else:
         return
 
@@ -441,6 +480,9 @@ func _use_item(data: Dictionary, item: Dictionary) -> void:
         return
     if kind == "altar_gold":
         _altar_gold(item)
+        return
+    if kind == "altar_forge":
+        _altar_forge(item)
         return
 
     # v13 休息房：一口泉水，回血三成、能量与体力拉满，只能用一次
@@ -464,8 +506,8 @@ func _use_item(data: Dictionary, item: Dictionary) -> void:
         fx.burst(item["pos"], Color(1.0, 0.85, 0.35), 28, 260.0, 3.0)
         fx.ring(item["pos"], Color(1.0, 0.85, 0.35), 50.0, 0.5)
         var wid := str(data.get("chest_weapon", "smg"))
-        if bool(floor_mod.get("chest_epic", false)):
-            # 荒芜：补给少，但宝箱兜底，必出一把史诗以上
+        if bool(floor_mod.get("chest_epic", false)) or bool(data.get("chest_epic", false)):
+            # 荒芜：补给少，但宝箱兜底，必出一把史诗以上；宝库同样保底
             wid = _roll_epic_weapon()
         _spawn_pickup("weapon", item["pos"], wid)
         gold += 12
@@ -542,6 +584,36 @@ func _altar_gold(item: Dictionary) -> void:
     hint_msg("祭坛馈赠：%s" % str(up["name"]), 2.6)
 
 
+## v17：武器淬炼——花金币给当前武器附元素并叠一层锻造，本局有效
+func _altar_forge(item: Dictionary) -> void:
+    if player == null:
+        return
+    if player.forge_level >= 3:
+        play_sfx("ui")
+        hint_msg("这把武器已经淬炼到极限（3 层）", 1.8)
+        return
+    var price := int(item.get("price", 90))
+    if gold < price:
+        play_sfx("ui")
+        hint_msg("金币不足，还差 %d" % (price - gold), 1.4)
+        return
+    gold -= price
+    player.forge_level += 1
+    var els := ["fire", "ice", "shock", "poison"]
+    player.weapon_element = str(els[randi() % els.size()])
+    item["taken"] = player.forge_level >= 3
+    play_sfx("levelup")
+    white_flash = 0.26
+    shake(5.0)
+    var col := GameArt.element_color(player.weapon_element)
+    fx.ring(item["pos"], col, 120.0, 0.55)
+    fx.burst(item["pos"], col, 26, 300.0, 3.0)
+    fx.text(item["pos"] + Vector2(0, -30), player.forge_level, true, col)
+    hint_msg("淬炼 %d 层：伤害 +%d%%　射速 +%d%%　附%s元素" % [
+        player.forge_level, 12 * player.forge_level, 6 * player.forge_level,
+        GameData.ELEMENT_NAME.get(player.weapon_element, player.weapon_element)], 2.8)
+
+
 func _pickup_label(p) -> String:
     if str(p.kind) == "weapon":
         var w: Dictionary = GameData.WEAPONS.get(str(p.weapon_id), {})
@@ -575,6 +647,8 @@ func _item_label(item: Dictionary) -> String:
             return "血祭"
         "altar_gold":
             return "祭坛馈赠"
+        "altar_forge":
+            return "武器淬炼"
         "spring":
             return "恢复泉水"
     return "?"
@@ -646,6 +720,8 @@ func start_run(idx: int) -> void:
     show_stats = false
 
     total_runs += 1
+    _soul_banked = false
+    last_soul_gain = 0
     _save_records()
 
     _start_floor(1, false)
@@ -657,6 +733,7 @@ func start_run(idx: int) -> void:
 func _start_floor(index: int, carry: bool) -> void:
     floor_index = index
     floor_mod = _roll_floor_mod(index)
+    crack_broken = false
     _clear_entities()
     dungeon = DUNGEON_SCRIPT.new()
     dungeon.generate(index)
@@ -700,6 +777,7 @@ func _enter_room(cell: Vector2i, from_dir: Vector2i, carry := false) -> void:
     _build_walls(bool(data["cleared"]))
     _spawn_barrels(data)
     _spawn_traps(data)
+    _spawn_zones(data)
     _place_player(from_dir, carry)
 
     if not bool(data["visited"]):
@@ -707,6 +785,18 @@ func _enter_room(cell: Vector2i, from_dir: Vector2i, carry := false) -> void:
         _populate_room(data)
     else:
         enemies_left = count_enemies()
+
+    # v18：第一次踏进宝库，先把地上一袋金币算给你
+    if str(data["type"]) == "vault" and not bool(data.get("gold_taken", false)):
+        data["gold_taken"] = true
+        var vg: int = int(data.get("vault_gold", 60))
+        gold += vg
+        fx.text(Vector2(GameConfig.ROOM_RECT.get_center().x,
+                GameConfig.ROOM_RECT.get_center().y - 60.0), float(vg), true, Color(1.0, 0.86, 0.42))
+        hint_msg("宝库：地上散着 %d 金币" % vg, 2.4)
+    # 离开时把怪清掉了、回来房间是空的：补一次清房判定，该放下一波就放
+    if not bool(data["cleared"]) and enemies_left == 0:
+        _check_clear()
 
     minimap.queue_redraw()
     fade = maxf(fade, 0.6)
@@ -719,10 +809,10 @@ func _place_player(from_dir: Vector2i, carry: bool) -> void:
         player.game = self
         entities.add_child(player)
         player.setup(chosen_char)
+        _apply_meta(player)
 
     var pos: Vector2 = r.get_center()
-    if from_dir != Vector2i.ZERO:
-        # 从哪扇门进来，就站在那扇门内侧，而不是直接闪到房间中心
+    if from_dir != Vector2i.ZERO:        # 从哪扇门进来，就站在那扇门内侧，而不是直接闪到房间中心
         var margin := 54.0
         pos = Vector2(
             r.get_center().x - float(from_dir.x) * (r.size.x * 0.5 - margin),
@@ -764,6 +854,8 @@ func _populate_room(data: Dictionary) -> void:
     for s in spawns:
         spawn_enemy(str(s["kind"]), s["pos"], bool(s.get("elite", false)))
     enemies_left = spawns.size()
+    data["wave_index"] = 1
+    data["wave_total"] = int(data.get("wave_total", 1))
     if data.has("wave2"):
         data["wave2_pending"] = true
 
@@ -799,6 +891,7 @@ func _win() -> void:
     Engine.time_scale = 1.0
     play_sfx("levelup")
     shake(12.0)
+    _bank_soul()
     _save_records()
 
 
@@ -813,6 +906,7 @@ func on_player_died() -> void:
     if player != null:
         fx.burst(player.global_position, Color(1.0, 0.4, 0.4), 60, 320.0, 4.0)
         fx.ring(player.global_position, Color(1.0, 0.45, 0.45), 120.0, 0.8)
+    _bank_soul()
     _save_records()
 
 
@@ -840,6 +934,12 @@ func _clear_entities() -> void:
         for c in entities.get_children():
             if c == player:
                 continue
+            c.queue_free()
+    if traps_layer != null:
+        for c in traps_layer.get_children():
+            c.queue_free()
+    if zones_layer != null:
+        for c in zones_layer.get_children():
             c.queue_free()
     if turrets != null:
         for c in turrets.get_children():
@@ -875,7 +975,7 @@ func _build_walls(cleared: bool) -> void:
     if dungeon.rooms.has(cell + Vector2i.UP):
         _wall(Rect2(r.position.x - th, r.position.y - th, (c.x - half_gap) - (r.position.x - th), th))
         _wall(Rect2(c.x + half_gap, r.position.y - th, (r.end.x + th) - (c.x + half_gap), th))
-        if not cleared:
+        if not cleared or _crack_closed(cell, Vector2i.UP):
             _wall(Rect2(c.x - half_gap, r.position.y - th, GameConfig.DOOR_GAP, th))
     else:
         _wall(Rect2(r.position.x - th, r.position.y - th, r.size.x + th * 2.0, th))
@@ -883,7 +983,7 @@ func _build_walls(cleared: bool) -> void:
     if dungeon.rooms.has(cell + Vector2i.DOWN):
         _wall(Rect2(r.position.x - th, r.end.y, (c.x - half_gap) - (r.position.x - th), th))
         _wall(Rect2(c.x + half_gap, r.end.y, (r.end.x + th) - (c.x + half_gap), th))
-        if not cleared:
+        if not cleared or _crack_closed(cell, Vector2i.DOWN):
             _wall(Rect2(c.x - half_gap, r.end.y, GameConfig.DOOR_GAP, th))
     else:
         _wall(Rect2(r.position.x - th, r.end.y, r.size.x + th * 2.0, th))
@@ -891,7 +991,7 @@ func _build_walls(cleared: bool) -> void:
     if dungeon.rooms.has(cell + Vector2i.LEFT):
         _wall(Rect2(r.position.x - th, r.position.y - th, th, (c.y - half_gap) - (r.position.y - th)))
         _wall(Rect2(r.position.x - th, c.y + half_gap, th, (r.end.y + th) - (c.y + half_gap)))
-        if not cleared:
+        if not cleared or _crack_closed(cell, Vector2i.LEFT):
             _wall(Rect2(r.position.x - th, c.y - half_gap, th, GameConfig.DOOR_GAP))
     else:
         _wall(Rect2(r.position.x - th, r.position.y - th, th, r.size.y + th * 2.0))
@@ -899,13 +999,75 @@ func _build_walls(cleared: bool) -> void:
     if dungeon.rooms.has(cell + Vector2i.RIGHT):
         _wall(Rect2(r.end.x, r.position.y - th, th, (c.y - half_gap) - (r.position.y - th)))
         _wall(Rect2(r.end.x, c.y + half_gap, th, (r.end.y + th) - (c.y + half_gap)))
-        if not cleared:
+        if not cleared or _crack_closed(cell, Vector2i.RIGHT):
             _wall(Rect2(r.end.x, c.y - half_gap, th, GameConfig.DOOR_GAP))
     else:
         _wall(Rect2(r.end.x, r.position.y - th, th, r.size.y + th * 2.0))
 
     for ob in dungeon.rooms[current_cell]["obstacles"]:
         _wall(ob)
+
+
+# ---- v18：裂痕墙 / 隐藏宝库 ----
+
+func _crack_closed(cell: Vector2i, dir: Vector2i) -> bool:
+    if crack_broken or dungeon == null or not bool(dungeon.has_vault):
+        return false
+    var f: Vector2i = dungeon.crack_from
+    var d: Vector2i = dungeon.crack_dir
+    if cell == f and dir == d:
+        return true
+    if cell == f + d and dir == -d:
+        return true
+    return false
+
+
+## 当前房间朝裂痕墙的方向，没有则零
+func _crack_side_dir() -> Vector2i:
+    if crack_broken or dungeon == null or not bool(dungeon.has_vault):
+        return Vector2i.ZERO
+    var f: Vector2i = dungeon.crack_from
+    var d: Vector2i = dungeon.crack_dir
+    if current_cell == f:
+        return d
+    if current_cell == f + d:
+        return -d
+    return Vector2i.ZERO
+
+
+func _crack_gap_center(cell: Vector2i, dir: Vector2i) -> Vector2:
+    var r: Rect2 = GameConfig.ROOM_RECT
+    var c: Vector2 = r.get_center()
+    if dir == Vector2i.UP:
+        return Vector2(c.x, r.position.y)
+    if dir == Vector2i.DOWN:
+        return Vector2(c.x, r.end.y)
+    if dir == Vector2i.LEFT:
+        return Vector2(r.position.x, c.y)
+    if dir == Vector2i.RIGHT:
+        return Vector2(r.end.x, c.y)
+    return c
+
+
+## 花金币凿开：不开门，直接把整块墙砸出一个门洞
+func _break_crack() -> void:
+    if crack_broken or dungeon == null or not bool(dungeon.has_vault):
+        return
+    if gold < CRACK_PRICE:
+        play_sfx("ui")
+        hint_msg("金币不足，还差 %d" % (CRACK_PRICE - gold), 1.6)
+        return
+    gold -= CRACK_PRICE
+    crack_broken = true
+    _build_walls(bool(dungeon.rooms[current_cell]["cleared"]))
+    var gp: Vector2 = _crack_gap_center(dungeon.crack_from, dungeon.crack_dir)
+    play_sfx("explode")
+    shake(10.0)
+    hitstop(0.05)
+    fx.burst(gp, Color(0.74, 0.66, 0.50), 40, 320.0, 3.6)
+    fx.ring(gp, Color(1.0, 0.82, 0.42), 120.0, 0.7)
+    hint_msg("墙皮碎开，后面是一间宝库", 2.6)
+
 
 
 # ============================================================
@@ -946,7 +1108,7 @@ func on_enemy_killed(e, credit := true) -> void:
         combo_timer = 3.0
         best_combo = maxi(best_combo, combo)
         var g: int = int(e.get("gold"))
-        gold += maxi(0, int(float(g) * mod_v("gold")))
+        gold += maxi(0, int(float(g) * mod_v("gold") * meta_gold_mult))
         if player != null:
             player.on_kill()
         if player != null and player.explode_on_kill > 0.0:
@@ -1075,20 +1237,24 @@ func _check_clear() -> void:
         return
     var data: Dictionary = dungeon.rooms[current_cell]
 
-    # 精英房 / 挑战房：第一波清完不开门，先放第二波
-    if bool(data.get("wave2_pending", false)):
-        data["wave2_pending"] = false
-        var w2: Array = data["wave2"]
-        for s in w2:
-            spawn_enemy(str(s["kind"]), s["pos"], bool(s.get("elite", false)))
-        enemies_left = w2.size()
-        if str(data["type"]) == "challenge":
-            hint_msg("挑战第二波　·　精英压阵", 1.8)
-        else:
-            hint_msg("第二波　·　精英增援", 1.8)
-        play_sfx("boss")
-        shake(7.0)
-        return
+    # v16：多波次房间——清完一波不开门，按顺序放下一波，最后一波清完才算清房
+    var wave_total: int = int(data.get("wave_total", 1))
+    var wave_index: int = int(data.get("wave_index", 1))
+    if wave_index < wave_total:
+        var next_key := "wave%d" % (wave_index + 1)
+        if data.has(next_key):
+            data["wave_index"] = wave_index + 1
+            data["wave2_pending"] = false
+            var wave: Array = data[next_key]
+            for s in wave:
+                spawn_enemy(str(s["kind"]), s["pos"], bool(s.get("elite", false)))
+            enemies_left = wave.size()
+            var label := "第二波" if wave_index + 1 == 2 else "第三波"
+            hint_msg("%s　·　%d 只　·　共 %d 波" % [label, wave.size(), wave_total], 1.9)
+            play_sfx("boss")
+            shake(7.0)
+            fx.ring(player.global_position, Color(1.0, 0.72, 0.45), 110.0, 0.45)
+            return
 
     if bool(data["cleared"]):
         return
@@ -1097,6 +1263,11 @@ func _check_clear() -> void:
     rooms_cleared += 1
     _build_walls(true)
     play_sfx("door")
+
+    # v16：多波房的额外报酬，抵消多打一波的时间成本
+    var extra_waves: int = maxi(0, wave_total - 1)
+    if extra_waves > 0 and str(data["type"]) != "boss":
+        gold += 14 * extra_waves
 
     if str(data["type"]) == "boss":
         return
@@ -1113,7 +1284,10 @@ func _check_clear() -> void:
             hint_msg("强化已满　＋60 金币", 2.4)
         return
 
-    hint_msg("房间清空，门已开启", 1.6)
+    if extra_waves > 0:
+        hint_msg("房间清空　·　%d 波全清　＋%d 金币" % [wave_total, 14 * extra_waves], 2.0)
+    else:
+        hint_msg("房间清空，门已开启", 1.6)
     _maybe_drop()
 
 
@@ -1140,9 +1314,21 @@ func _spawn_traps(data: Dictionary) -> void:
     for entry in data.get("traps", []):
         var t = TRAP_SCRIPT.new()
         t.position = entry["pos"]
-        entities.add_child(t)
+        # v16：地刺单独一层，压在地板之上、角色之下，踩上去不会再盖住角色贴图
+        traps_layer.add_child(t)
         t.game = self
         t.setup(float(entry.get("phase", 0.0)))
+
+
+## v17：元素地板挂在 Zones 层（最底，压在地板贴图之上、地刺与角色之下）
+func _spawn_zones(data: Dictionary) -> void:
+    for entry in data.get("zones", []):
+        var z = FLOOR_SCRIPT.new()
+        z.position = entry["pos"]
+        zones_layer.add_child(z)
+        z.game = self
+        z.setup(str(entry["kind"]), float(entry.get("radius", 76.0)),
+                float(entry.get("phase", 0.0)))
 
 
 ## 木桶炸掉后把位置记进房间数据：再回到这间房不会原地刷新
@@ -1376,7 +1562,8 @@ func on_pickup_heal(amount: float, pos: Vector2) -> void:
 
 
 ## v13：所有非武器掉落统一在这里结算。掉落物是“续航补丁”，不抢武器的高光
-func on_pickup_item(kind: String, amount: float, pos: Vector2) -> void:
+## v19：silent=true 表示自动吸附拾取，只留飘字与特效，不占底部提示
+func on_pickup_item(kind: String, amount: float, pos: Vector2, silent := false) -> void:
     if player == null:
         return
     play_sfx("pickup")
@@ -1386,24 +1573,28 @@ func on_pickup_item(kind: String, amount: float, pos: Vector2) -> void:
             fx.text(pos, amount, true)
             fx.ring(pos, Color(0.34, 0.95, 0.86), 46.0, 0.30)
             fx.burst(pos, Color(0.34, 0.95, 0.86), 14, 190.0, 2.2)
-            hint_msg("能量 +%d" % int(amount), 1.1)
+            if not silent:
+                hint_msg("能量 +%d" % int(amount), 1.1)
         "shield":
             player.add_shield(amount)
             fx.text(pos, amount, false, Color(0.52, 0.80, 1.0))
             fx.ring(pos, Color(0.36, 0.66, 1.00), 46.0, 0.30)
             fx.burst(pos, Color(0.36, 0.66, 1.00), 14, 190.0, 2.2)
-            hint_msg("护盾 +%d" % int(amount), 1.1)
+            if not silent:
+                hint_msg("护盾 +%d" % int(amount), 1.1)
         "stamina":
             player.add_stamina(amount)
             fx.text(pos, amount, false, Color(0.74, 0.96, 0.44))
             fx.ring(pos, Color(0.64, 0.92, 0.34), 46.0, 0.30)
             fx.burst(pos, Color(0.64, 0.92, 0.34), 14, 190.0, 2.2)
-            hint_msg("体力 +%d" % int(amount), 1.1)
+            if not silent:
+                hint_msg("体力 +%d" % int(amount), 1.1)
         "gold":
             gold += int(amount)
             fx.text(pos, amount, false, GameConfig.C_GOLD)
             fx.burst(pos, GameConfig.C_GOLD, 12, 170.0, 2.0)
-            hint_msg("金币 +%d" % int(amount), 1.0)
+            if not silent:
+                hint_msg("金币 +%d" % int(amount), 1.0)
         "buff":
             player.trigger_frenzy(1)
             fx.ring(pos, Color(1.0, 0.62, 0.30), 70.0, 0.36)
@@ -1414,7 +1605,8 @@ func on_pickup_item(kind: String, amount: float, pos: Vector2) -> void:
             fx.text(pos, amount, false)
             fx.ring(pos, Color(0.95, 0.42, 0.46), 46.0, 0.30)
             fx.burst(pos, Color(0.95, 0.42, 0.46), 14, 180.0, 2.2)
-            hint_msg("治疗 +%d" % int(amount), 1.1)
+            if not silent:
+                hint_msg("治疗 +%d" % int(amount), 1.1)
 
 
 ## 普通怪 22% 掉一件，精英必定掉两件
@@ -1557,11 +1749,27 @@ func _unhandled_input(event: InputEvent) -> void:
             return
         match state:
             "menu":
+                if k == KEY_U:
+                    state = "meta"
+                    hovered_perk = -1
+                    play_sfx("ui")
+                    return
                 if k >= KEY_1 and k <= KEY_4:
                     start_run(k - KEY_1)
                     return
                 if k == KEY_ESCAPE:
                     get_tree().quit()
+                    return
+            "meta":
+                if k == KEY_U or k == KEY_ESCAPE:
+                    state = "menu"
+                    play_sfx("ui")
+                    return
+                if k >= KEY_1 and k <= KEY_3:
+                    var ids: Array = []
+                    for perk in GameData.META_PERKS:
+                        ids.append(str(perk["id"]))
+                    buy_perk(str(ids[k - KEY_1]))
                     return
             "playing":
                 if k == KEY_E:
@@ -1610,6 +1818,24 @@ func _on_click(pos: Vector2) -> void:
             if (rs[i] as Rect2).has_point(pos):
                 start_run(i)
                 return
+        if meta_menu_rect().has_point(pos):
+            state = "meta"
+            hovered_perk = -1
+            play_sfx("ui")
+            return
+    elif state == "meta":
+        var pcs: Array = meta_card_rects()
+        var ids: Array = []
+        for perk in GameData.META_PERKS:
+            ids.append(str(perk["id"]))
+        for i in pcs.size():
+            if i < ids.size() and (pcs[i] as Rect2).has_point(pos):
+                buy_perk(str(ids[i]))
+                return
+        if meta_close_rect().has_point(pos):
+            state = "menu"
+            play_sfx("ui")
+            return
     elif state == "upgrade":
         var cs: Array = card_rects()
         for i in cs.size():
@@ -1625,6 +1851,12 @@ func _on_mouse_move(pos: Vector2) -> void:
         for i in rs.size():
             if (rs[i] as Rect2).has_point(pos):
                 hovered_char = i
+    elif state == "meta":
+        hovered_perk = -1
+        var pcs: Array = meta_card_rects()
+        for i in pcs.size():
+            if (pcs[i] as Rect2).has_point(pos):
+                hovered_perk = i
     elif state == "upgrade":
         hovered_card = -1
         var cs: Array = card_rects()
@@ -1644,10 +1876,16 @@ func _save_path() -> String:
 func _load_save() -> void:
     var cf := ConfigFile.new()
     if cf.load(_save_path()) != OK:
+        _refresh_meta()
         return
     best_floor = int(cf.get_value("record", "best_floor", 0))
     best_kills = int(cf.get_value("record", "best_kills", 0))
     total_runs = int(cf.get_value("record", "total_runs", 0))
+    soul = int(cf.get_value("meta", "soul", 0))
+    for perk in GameData.META_PERKS:
+        var pid := str(perk["id"])
+        perk_levels[pid] = clampi(int(cf.get_value("meta", pid, 0)), 0, int(perk["max"]))
+    _refresh_meta()
 
 
 func _save_records() -> void:
@@ -1659,7 +1897,108 @@ func _save_records() -> void:
     cf.set_value("record", "best_floor", best_floor)
     cf.set_value("record", "best_kills", best_kills)
     cf.set_value("record", "total_runs", total_runs)
+    cf.set_value("meta", "soul", soul)
+    for pid in perk_levels.keys():
+        cf.set_value("meta", pid, int(perk_levels.get(pid, 0)))
     cf.save(_save_path())
+
+
+# ---- v18：魂火天赋 ----
+
+func _refresh_meta() -> void:
+    meta_gold_mult = 1.0 + 0.05 * float(perk_levels.get("greed", 0))
+
+
+func perk_level(id: String) -> int:
+    return int(perk_levels.get(id, 0))
+
+
+func perk_next_cost(id: String) -> int:
+    for perk in GameData.META_PERKS:
+        if str(perk["id"]) == id:
+            var lv: int = perk_level(id)
+            if lv >= int(perk["max"]):
+                return -1
+            var costs: Array = perk["costs"]
+            return int(costs[lv])
+    return -1
+
+
+func buy_perk(id: String) -> bool:
+    var cost: int = perk_next_cost(id)
+    if cost < 0:
+        hint_msg("这条天赋已经满了", 1.6)
+        return false
+    if soul < cost:
+        play_sfx("ui")
+        hint_msg("魂火不足：还差 %d" % (cost - soul), 1.6)
+        return false
+    soul -= cost
+    perk_levels[id] = perk_level(id) + 1
+    _refresh_meta()
+    _save_records()
+    play_sfx("levelup")
+    hint_msg("天赋提升：%s → %d 级" % [_perk_name(id), perk_level(id)], 2.2)
+    return true
+
+
+func _perk_name(id: String) -> String:
+    for perk in GameData.META_PERKS:
+        if str(perk["id"]) == id:
+            return str(perk["name"])
+    return id
+
+
+## 开局把永久天赋灌进玩家：只在新角色被创建时调用一次
+func _apply_meta(p) -> void:
+    if p == null:
+        return
+    var vigor: int = perk_level("vigor")
+    if vigor > 0:
+        p.max_hp += 8.0 * float(vigor)
+        p.hp = p.max_hp
+    var edge: int = perk_level("edge")
+    if edge > 0:
+        p.dmg_mult *= 1.0 + 0.06 * float(edge)
+    var greed: int = perk_level("greed")
+    if greed > 0:
+        gold += 30 * greed
+    _refresh_meta()
+
+
+## 一局结束把魂火入账，只结算一次
+func _bank_soul() -> void:
+    if _soul_banked:
+        return
+    _soul_banked = true
+    var grade: Dictionary = run_grade()
+    last_soul_gain = GameData.soul_reward(kills, floor_index, str(grade["grade"]))
+    soul += last_soul_gain
+
+
+func meta_menu_rect() -> Rect2:
+    return Rect2(GameConfig.VIEW_W * 0.5 - 96.0, 692.0, 192.0, 32.0)
+
+
+func meta_panel_rect() -> Rect2:
+    return Rect2(180, 70, 920, 580)
+
+
+func meta_card_rects() -> Array:
+    var out: Array = []
+    var p := meta_panel_rect()
+    var w := 246.0
+    var gap := 26.0
+    var total: float = w * 3.0 + gap * 2.0
+    var x0: float = p.get_center().x - total * 0.5
+    for i in 3:
+        out.append(Rect2(x0 + float(i) * (w + gap), p.position.y + 168.0, w, 268.0))
+    return out
+
+
+func meta_close_rect() -> Rect2:
+    var p := meta_panel_rect()
+    return Rect2(p.get_center().x - 70.0, p.end.y - 62.0, 140.0, 36.0)
 
 
 func _wname(wid: String) -> String:

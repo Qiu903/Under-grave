@@ -472,13 +472,59 @@ const ENEMIES := {
     },
 }
 
+# 元素中文名：淬炼提示、结算统计都要用
+const ELEMENT_NAME := {"fire": "火", "ice": "冰", "shock": "电", "poison": "毒"}
+
 # 精英词缀：同一只精英，这一局可能是冲锋手，也可能是移动堡垒
 const AFFIXES := {
     "swift": {"name": "迅捷", "color": Color(0.52, 0.96, 0.55)},
     "armored": {"name": "铁壁", "color": Color(0.62, 0.76, 1.00)},
     "volatile": {"name": "爆裂", "color": Color(1.00, 0.56, 0.30)},
     "regen": {"name": "再生", "color": Color(0.58, 0.96, 0.78)},
+    "shielded": {"name": "结盾", "color": Color(0.55, 0.86, 1.00)},
+    "leech": {"name": "吸血", "color": Color(0.90, 0.30, 0.44)},
+    "venom": {"name": "剧毒", "color": Color(0.58, 0.96, 0.40)},
+    "split": {"name": "分裂", "color": Color(1.00, 0.82, 0.36)},
+    "warp": {"name": "迁跃", "color": Color(0.78, 0.60, 1.00)},
 }
+
+# v18 局外成长：魂火天赋。跨局永久生效，每条三级，价格递增
+const META_PERKS := [
+    {
+        "id": "vigor",
+        "name": "坚韧",
+        "line": "起始生命上限",
+        "per": 8.0,
+        "max": 3,
+        "costs": [60, 140, 260],
+        "color": Color(0.94, 0.40, 0.44),
+    },
+    {
+        "id": "edge",
+        "name": "锋锐",
+        "line": "全武器伤害",
+        "per": 0.06,
+        "max": 3,
+        "costs": [80, 170, 300],
+        "color": Color(1.00, 0.72, 0.32),
+    },
+    {
+        "id": "greed",
+        "name": "贪婪",
+        "line": "起始金币 / 金币收益",
+        "per": 30.0,
+        "max": 3,
+        "costs": [50, 120, 220],
+        "color": Color(0.44, 0.86, 1.00),
+    },
+]
+
+# 一局结束的魂火结算：层数打底，击杀补零头，评级再加一档
+const SOUL_GRADE_BONUS := {"S": 26, "A": 16, "B": 9, "C": 4, "D": 0}
+
+static func soul_reward(kills: int, floor_index: int, grade: String) -> int:
+    var base: int = floor_index * 8 + int(float(kills) * 0.25)
+    return base + int(SOUL_GRADE_BONUS.get(grade, 0))
 
 # ============================================================
 #  首领

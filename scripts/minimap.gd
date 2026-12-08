@@ -77,6 +77,13 @@ func _draw() -> void:
         for d in [Vector2i.RIGHT, Vector2i.DOWN]:
             if not game.dungeon.rooms.has(c + d):
                 continue
+            # v18：没被发现的隐藏房不画通道，否则等于直接告诉玩家墙里有东西
+            var ra: Dictionary = game.dungeon.rooms[c]
+            var rb: Dictionary = game.dungeon.rooms[c + d]
+            var hide_a: bool = bool(ra.get("hidden", false)) and not bool(ra["visited"])
+            var hide_b: bool = bool(rb.get("hidden", false)) and not bool(rb["visited"])
+            if hide_a or hide_b:
+                continue
             var a := base + (Vector2(c - Vector2i(min_cx, min_cy)) + Vector2(0.5, 0.5)) * cell
             var b := base + (Vector2(c + d - Vector2i(min_cx, min_cy)) + Vector2(0.5, 0.5)) * cell
             draw_line(a, b, Color(0.29, 0.29, 0.30, 0.70), 2.0, true)
@@ -84,9 +91,12 @@ func _draw() -> void:
     for c in game.dungeon.rooms.keys():
         var data: Dictionary = game.dungeon.rooms[c]
         var visited: bool = bool(data["visited"])
+        if bool(data.get("hidden", false)) and not visited:
+            continue
         var cleared: bool = bool(data["cleared"])
         var special := _is_special(str(data["type"]))
         var is_boss := str(data["type"]) == "boss"
+        var is_vault := str(data["type"]) == "vault"
 
         var p := base + Vector2(c - Vector2i(min_cx, min_cy)) * cell
         var rect := Rect2(p.x + 2.0, p.y + 2.0, cell - 4.0, cell - 4.0)
@@ -108,6 +118,9 @@ func _draw() -> void:
                 fill = Color(0.21, 0.13, 0.32)
         # 其余特殊房仍用统一金棕：已清填色，未清只描边
         elif special and cleared:
+            fill = SPECIAL_COLOR
+        # v18 宝库：进去过之后才亮成金块
+        elif is_vault:
             fill = SPECIAL_COLOR
         draw_rect(Rect2(rect.position + Vector2(1.0, 2.0), rect.size), Color(0, 0, 0, 0.30))
         draw_rect(rect, fill)

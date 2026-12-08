@@ -1,5 +1,11 @@
 extends Area2D
-## 地面掉落物：武器、治疗 / 能量 / 护盾 / 体力 / 金币 / 临时增益。按 E 拾取。
+## 地面掉落物：武器、治疗 / 能量 / 护盾 / 体力 / 金币 / 临时增益。
+## 武器按 E 手动拾取（换枪要玩家自己决定）；其余进吸附范围会自动飞过来。
+
+## v19：自动拾取半径。掉落物一进圈就开始飞向玩家
+const AUTO_RADIUS := 96.0
+## v19：整体绘制缩放。原来的血球 / 蓝球太大，压到 0.6 倍更不扎眼
+const DRAW_SCALE := 0.60
 
 var kind := "weapon"
 var weapon_id := "smg"
@@ -8,6 +14,7 @@ var game = null
 var t := 0.0
 var base_y := 0.0
 var taken := false
+var homing := false
 
 
 func _ready() -> void:
@@ -25,19 +32,37 @@ func setup(p_kind: String, g, p_weapon := "smg", p_amount := 25.0) -> void:
 
 func _process(delta: float) -> void:
     t += delta
-    position.y = base_y + sin(t * 3.0) * 4.0
+    if taken:
+        return
+
+    # 只有非武器会自己飞过来：换枪会让玩家丢掉旧枪，必须他自己决定
+    if not homing and kind != "weapon" and game != null and game.player != null:
+        if global_position.distance_to(game.player.global_position) < AUTO_RADIUS:
+            homing = true
+
+    if homing:
+        if game == null or game.player == null or not is_instance_valid(game.player):
+            homing = false
+        else:
+            var tp: Vector2 = game.player.global_position
+            global_position = global_position.lerp(tp, minf(1.0, delta * 10.0))
+            if global_position.distance_to(tp) < 13.0:
+                collect(true)
+                return
+    else:
+        position.y = base_y + sin(t * 3.0) * 3.0
     queue_redraw()
 
 
-## 由 game 在玩家按 E 时调用，不再踩上去自动生效
-func collect() -> void:
+## 由 game 在玩家按 E 时调用，或进吸附圈后自动调用（auto=true 时不写底部提示）
+func collect(auto := false) -> void:
     if taken or game == null:
         return
     taken = true
     if kind == "weapon":
         game.on_pickup_weapon(weapon_id, global_position)
     else:
-        game.on_pickup_item(kind, amount, global_position)
+        game.on_pickup_item(kind, amount, global_position, auto)
     queue_free()
 
 
@@ -60,6 +85,7 @@ func _kind_color() -> Color:
 
 
 func _draw() -> void:
+    draw_set_transform(Vector2.ZERO, 0.0, Vector2(DRAW_SCALE, DRAW_SCALE))
     var pulse: float = 0.5 + 0.5 * sin(t * 4.0)
     var col := Color(0.45, 0.85, 1.0)
     if kind == "weapon":

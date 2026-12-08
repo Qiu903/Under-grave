@@ -24,6 +24,9 @@ func _draw() -> void:
     if game.state == "menu":
         _draw_menu()
         return
+    if game.state == "meta":
+        _draw_meta()
+        return
     if game.player == null:
         return
     _draw_vignette()
@@ -392,7 +395,9 @@ func _room_type_name(t: String) -> String:
         "start":
             return "入口"
         "treasure":
-            return "宝库"
+            return "宝箱房"
+        "vault":
+            return "隐藏宝库"
         "shop":
             return "商店"
         "elite":
@@ -476,8 +481,186 @@ func _draw_menu() -> void:
         var hover: bool = game.hovered_char == i
         _draw_char_card(r, ch, hover, i + 1)
 
-    draw_string(font, Vector2(0, 690), "点击角色卡开始　·　数字键 1 - 4 直接开始",
-            HORIZONTAL_ALIGNMENT_CENTER, GameConfig.VIEW_W, 16, Color(0.70, 0.76, 0.90))
+    draw_string(font, Vector2(0, 668), "点击角色卡开始　·　数字键 1 - 4 直接开始",
+            HORIZONTAL_ALIGNMENT_CENTER, GameConfig.VIEW_W, 15, Color(0.70, 0.76, 0.90))
+    if game.state == "menu":
+        _draw_meta_button()
+
+
+func _draw_meta_button() -> void:
+    var r: Rect2 = game.meta_menu_rect()
+    var acc := Color(0.66, 0.52, 1.00)
+    var hot: bool = game.hovered_perk == -99
+    _ui_panel(r, acc, Color(0.072, 0.062, 0.108, 0.98) if not hot else Color(0.098, 0.086, 0.150, 0.99), 8.0)
+    var cc := Vector2(r.position.x + 24.0, r.get_center().y)
+    draw_circle(cc, 9.5, Color(acc.r, acc.g, acc.b, 0.26))
+    draw_circle(cc, 5.0, Color(0.90, 0.82, 1.0))
+    draw_circle(cc, 2.0, Color(1.0, 0.96, 1.0))
+    draw_string(font, Vector2(r.position.x + 40.0, r.position.y + 21.0), "魂火祭坛",
+            HORIZONTAL_ALIGNMENT_LEFT, 110, 14, Color(0.88, 0.84, 1.0))
+    draw_string(font, Vector2(r.position.x + 122.0, r.position.y + 21.0),
+            "%d 魂火　U" % game.soul, HORIZONTAL_ALIGNMENT_LEFT, 80, 12,
+            Color(1.0, 0.86, 0.50))
+
+
+func _perk_now_text(perk: Dictionary, lv: int) -> String:
+    var pid := str(perk["id"])
+    var per: float = float(perk["per"])
+    if lv <= 0:
+        return "未激活"
+    match pid:
+        "vigor":
+            return "起始生命 +%d" % int(per * float(lv))
+        "edge":
+            return "全武器伤害 +%d%%" % int(per * float(lv) * 100.0)
+        "greed":
+            return "起始金币 +%d　收益 +%d%%" % [int(per * float(lv)), int(0.05 * float(lv) * 100.0)]
+    return ""
+
+
+func _draw_meta() -> void:
+    # 独立底：不叠菜单，避免角色卡文字从面板后面透出来
+    var top := Color(0.070, 0.058, 0.098)
+    var bottom := Color(0.014, 0.012, 0.022)
+    for i in 40:
+        var k := float(i) / 39.0
+        draw_rect(Rect2(0, k * GameConfig.VIEW_H, GameConfig.VIEW_W,
+                GameConfig.VIEW_H / 40.0 + 1.0), top.lerp(bottom, k))
+    var gtex := GameArt.tex("fx_glow")
+    if gtex != null:
+        draw_texture_rect(gtex, Rect2(390, -80, 500, 300), false, Color(0.72, 0.58, 1.0, 0.14))
+    for i in 22:
+        var px: float = fmod(float(i) * 149.0 + game.fx_time * (7.0 + float(i % 4) * 2.0), 1280.0)
+        var py: float = 90.0 + fmod(float(i) * 91.0 + sin(game.fx_time * 0.5 + float(i)) * 18.0, 560.0)
+        draw_circle(Vector2(px, py), 1.0 + float(i % 3) * 0.4,
+                Color(0.80, 0.72, 1.0, 0.08 + 0.05 * sin(game.fx_time + float(i))))
+
+    var p: Rect2 = game.meta_panel_rect()
+    var acc := Color(0.66, 0.52, 1.00)
+    _ui_panel(p, acc, Color(0.040, 0.036, 0.062, 0.99), 12.0)
+    draw_line(Vector2(p.position.x + 12.0, p.position.y + 2.0),
+            Vector2(p.end.x - 12.0, p.position.y + 2.0),
+            Color(acc.r, acc.g, acc.b, 0.55), 2.0)
+
+    draw_string(font, Vector2(p.position.x, p.position.y + 54.0), "魂 火 祭 坛",
+            HORIZONTAL_ALIGNMENT_CENTER, p.size.x, 38, Color(0, 0, 0, 0.55))
+    draw_string(font, Vector2(p.position.x, p.position.y + 52.0), "魂 火 祭 坛",
+            HORIZONTAL_ALIGNMENT_CENTER, p.size.x, 38, Color(0.90, 0.84, 1.0))
+    draw_string(font, Vector2(p.position.x, p.position.y + 78.0),
+            "上一局烧剩下的余烬，换这一局更硬的底子　·　永久生效",
+            HORIZONTAL_ALIGNMENT_CENTER, p.size.x, 12, Color(0.56, 0.58, 0.74))
+
+    # 魂火余额
+    var br := Rect2(p.end.x - 178.0, p.position.y + 20.0, 150.0, 44.0)
+    draw_rect(br, Color(0.090, 0.078, 0.128, 0.95))
+    draw_rect(br, Color(1.0, 0.82, 0.42, 0.30), false, 1.0)
+    draw_string(font, Vector2(br.position.x, br.position.y + 16.0), "魂火",
+            HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 10, Color(0.60, 0.58, 0.76))
+    draw_string(font, Vector2(br.position.x, br.position.y + 38.0), "%d" % game.soul,
+            HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 21, Color(1.0, 0.86, 0.46))
+
+    var rects: Array = game.meta_card_rects()
+    for i in rects.size():
+        if i >= GameData.META_PERKS.size():
+            break
+        _draw_perk_card(rects[i], GameData.META_PERKS[i], i + 1, game.hovered_perk == i)
+
+    # 底部
+    draw_string(font, Vector2(p.position.x, p.end.y - 92.0),
+            "数字键 1 / 2 / 3 直接购买　·　ESC 返回",
+            HORIZONTAL_ALIGNMENT_CENTER, p.size.x, 13, Color(0.58, 0.62, 0.78))
+    var cr: Rect2 = game.meta_close_rect()
+    _ui_panel(cr, Color(0.50, 0.54, 0.68), Color(0.086, 0.092, 0.120, 0.98), 7.0)
+    draw_string(font, Vector2(cr.position.x, cr.position.y + 23.0), "返　回",
+            HORIZONTAL_ALIGNMENT_CENTER, cr.size.x, 14, Color(0.82, 0.86, 0.94))
+
+
+func _draw_perk_card(r: Rect2, perk: Dictionary, idx: int, hover: bool) -> void:
+    var acc: Color = perk["color"]
+    var pid := str(perk["id"])
+    var lv: int = game.perk_level(pid)
+    var max_lv: int = int(perk["max"])
+    var cost: int = game.perk_next_cost(pid)
+    var filled := Color(0.086, 0.082, 0.108, 0.98) if not hover else Color(0.116, 0.108, 0.142, 0.99)
+    _ui_panel(r, acc if hover else Color(acc.r * 0.70, acc.g * 0.70, acc.b * 0.70), filled, 9.0)
+    draw_line(Vector2(r.position.x + 10.0, r.position.y + 2.0),
+            Vector2(r.end.x - 10.0, r.position.y + 2.0),
+            Color(acc.r, acc.g, acc.b, 0.80 if hover else 0.50), 2.0)
+
+    draw_string(font, Vector2(r.position.x + 12.0, r.position.y + 20.0), "0%d" % idx,
+            HORIZONTAL_ALIGNMENT_LEFT, 40, 10, Color(acc.r, acc.g, acc.b, 0.60))
+
+    # 徽记
+    var cx: float = r.get_center().x
+    var cy: float = r.position.y + 66.0
+    draw_circle(Vector2(cx, cy), 30.0, Color(acc.r, acc.g, acc.b, 0.12))
+    draw_arc(Vector2(cx, cy), 30.0, -2.4, 2.4, 18, Color(acc.r, acc.g, acc.b, 0.45), 1.5, true)
+    match pid:
+        "vigor":
+            # 心形
+            var pts := PackedVector2Array()
+            for j in 24:
+                var t := TAU * float(j) / 24.0
+                var hx: float = 16.0 * pow(sin(t), 3.0)
+                var hy: float = -(13.0 * cos(t) - 5.0 * cos(2.0 * t)
+                        - 2.0 * cos(3.0 * t) - cos(4.0 * t))
+                pts.append(Vector2(cx + hx * 0.95, cy + hy * 0.95))
+            draw_colored_polygon(pts, Color(acc.r, acc.g, acc.b, 0.92))
+        "edge":
+            # 菱形 + 内刃
+            draw_colored_polygon(PackedVector2Array([
+                Vector2(cx, cy - 20), Vector2(cx + 15, cy), Vector2(cx, cy + 20), Vector2(cx - 15, cy)
+            ]), Color(acc.r, acc.g, acc.b, 0.92))
+            draw_colored_polygon(PackedVector2Array([
+                Vector2(cx, cy - 12), Vector2(cx + 7, cy), Vector2(cx, cy + 12), Vector2(cx - 7, cy)
+            ]), Color(0.16, 0.10, 0.04, 0.85))
+        "greed":
+            # 金币叠
+            for j in 3:
+                var oy: float = float(j) * 4.0 - 4.0
+                draw_circle(Vector2(cx, cy + oy), 13.0, Color(acc.r, acc.g, acc.b, 0.28))
+                draw_arc(Vector2(cx, cy + oy), 13.0, 0.0, TAU, 20, Color(acc.r, acc.g, acc.b, 0.75), 1.4, true)
+            draw_string(font, Vector2(cx - 13.0, cy + 8.0), "G", HORIZONTAL_ALIGNMENT_CENTER, 26, 13,
+                    Color(1.0, 0.94, 0.70))
+
+    draw_string(font, Vector2(r.position.x, r.position.y + 108.0), str(perk["name"]),
+            HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 24, acc)
+
+    # 等级点
+    var dot_w := 26.0
+    var dx: float = r.get_center().x - (dot_w * float(max_lv) + 8.0 * float(max_lv - 1)) * 0.5
+    for j in max_lv:
+        var dr := Rect2(dx + float(j) * (dot_w + 8.0), r.position.y + 120.0, dot_w, 8.0)
+        if j < lv:
+            draw_rect(dr, Color(acc.r, acc.g, acc.b, 0.95))
+        else:
+            draw_rect(dr, Color(acc.r, acc.g, acc.b, 0.30), false, 1.0)
+    draw_string(font, Vector2(r.position.x, r.position.y + 146.0),
+            "等级 %d / %d　·　%s" % [lv, max_lv, str(perk["line"])],
+            HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 11, Color(0.58, 0.60, 0.74))
+
+    draw_string(font, Vector2(r.position.x + 8.0, r.position.y + 176.0),
+            _perk_now_text(perk, lv), HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 16.0, 13,
+            Color(0.84, 0.86, 0.94) if lv > 0 else Color(0.46, 0.48, 0.60))
+
+    if cost < 0:
+        draw_string(font, Vector2(r.position.x, r.position.y + 204.0), "已・满・级",
+                HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 14, Color(1.0, 0.84, 0.42))
+    else:
+        var can: bool = game.soul >= cost
+        var nxt := _perk_now_text(perk, lv + 1)
+        draw_string(font, Vector2(r.position.x + 8.0, r.position.y + 198.0),
+                "下一级 → %s" % nxt, HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 16.0, 11,
+                Color(0.62, 0.66, 0.80))
+        var br2 := Rect2(r.get_center().x - 76.0, r.position.y + 212.0, 152.0, 34.0)
+        _ui_panel(br2, Color(1.0, 0.84, 0.44) if can else Color(0.42, 0.44, 0.52),
+                Color(0.110, 0.094, 0.058, 0.98) if can else Color(0.070, 0.072, 0.086, 0.98), 6.0)
+        var label := "升　级　%d 魂火" % cost
+        if not can:
+            label = "还差 %d 魂火" % (cost - game.soul)
+        draw_string(font, Vector2(br2.position.x, br2.position.y + 22.0), label,
+                HORIZONTAL_ALIGNMENT_CENTER, br2.size.x, 12,
+                Color(1.0, 0.88, 0.52) if can else Color(0.72, 0.72, 0.78))
 
 
 func _draw_char_card(r: Rect2, ch: Dictionary, hover: bool, key_num: int) -> void:
@@ -745,11 +928,17 @@ func _draw_result() -> void:
                 game.best_combo, game.reactions, game.rooms_cleared, int(game.damage_dealt)],
             HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 11, Color(0.60, 0.66, 0.78))
 
+    # v18：本局魂火结算
+    if game.last_soul_gain > 0:
+        draw_string(font, Vector2(panel.position.x, panel.position.y + 398.0),
+                "魂火 +%d　·　共 %d" % [game.last_soul_gain, game.soul],
+                HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 14, Color(0.80, 0.70, 1.0))
+
     if win:
-        draw_string(font, Vector2(panel.position.x, panel.position.y + 398.0), "按 N 继续深入 · 无尽深层",
-                HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 17, Color(0.95, 0.80, 0.42))
-    draw_string(font, Vector2(panel.position.x, panel.position.y + 420.0), "按 R 或 ESC 返回标题",
-            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 15, Color(0.70, 0.76, 0.88))
+        draw_string(font, Vector2(panel.position.x, panel.position.y + 420.0), "按 N 继续深入 · 无尽深层",
+                HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 15, Color(0.95, 0.80, 0.42))
+    draw_string(font, Vector2(panel.position.x, panel.position.y + 440.0), "按 R 或 ESC 返回标题",
+            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 14, Color(0.70, 0.76, 0.88))
 
 
 func _draw_fade() -> void:

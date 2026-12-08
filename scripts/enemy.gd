@@ -131,6 +131,11 @@ func _roll_affix() -> void:
             pass
         "regen":
             regen_rate = 0.022
+        "shielded":
+            # v17：开场自带一层盾，先破盾才掉血
+            shield = max_hp * 0.45
+        "leech", "venom", "split", "warp":
+            pass
 
 
 func _physics_process(delta: float) -> void:
@@ -573,6 +578,13 @@ func _touch_check(dist: float, dir: Vector2) -> void:
     if dist < radius + 16.0:
         player.take_damage(touch_damage, dir)
         touch_cd = 0.7
+        # v17：吸血词缀——咬到就回一口
+        if affix == "leech":
+            hp = minf(max_hp, hp + touch_damage * 0.9)
+            if game != null:
+                game.fx.spark(position, Color(0.92, 0.32, 0.44), 5, 130.0)
+                game.fx.text(position + Vector2(0, -radius - 6.0),
+                        touch_damage * 0.9, false, Color(0.46, 0.94, 0.62))
 
 
 func take_damage(amount: float, dir: Vector2 = Vector2.ZERO) -> void:
@@ -602,12 +614,26 @@ func take_damage(amount: float, dir: Vector2 = Vector2.ZERO) -> void:
         position += dir * (3.0 if behavior == "tank" else 5.0)
     if hp <= 0.0:
         _die()
+        return
+    # v17：迁跃词缀——挨打有概率闪走，逼玩家别指望站桩输出
+    if affix == "warp" and game != null and randf() < 0.25:
+        var ang := randf() * TAU
+        var p: Vector2 = position + Vector2(cos(ang), sin(ang)) * 84.0
+        var r: Rect2 = GameConfig.ROOM_RECT.grow(-radius - 10.0)
+        p.x = clampf(p.x, r.position.x, r.end.x)
+        p.y = clampf(p.y, r.position.y, r.end.y)
+        game.fx.ring(position, affix_color, radius * 1.5, 0.28)
+        position = p
+        game.fx.spark(position, affix_color, 8, 150.0)
 
 
 func _die() -> void:
     if dead:
         return
     dead = true
+    # v17：分裂词缀先分裂再结算，保证清房计数（enemies_left）算得对
+    if affix == "split" and game != null:
+        _split_children()
     if game != null:
         game.on_enemy_killed(self, true)
         game.fx.burst(position, body_color, 16 if elite else 12, 280.0, 3.0)
@@ -620,7 +646,23 @@ func _die() -> void:
         # 爆裂词缀：死亡时再炸一圈，逼玩家别在精英尸体边上站着
         if affix == "volatile":
             game.affix_blast(position, 96.0, 58.0, 22.0)
+        # 剧毒词缀：尸体化成一滩毒雾，别踩着它捡东西
+        if affix == "venom":
+            game.spawn_zone("poison", position, 92.0, 4.2, Color(0.58, 0.96, 0.40))
     queue_free()
+
+
+## v17：分裂成两只同种小怪（非精英、继承本层血量倍率），清房计数同步 +1 × 2
+func _split_children() -> void:
+    for i in 2:
+        var ang := TAU * float(i) / 2.0 + randf_range(-0.35, 0.35)
+        var p: Vector2 = position + Vector2(cos(ang), sin(ang)) * (radius + 14.0)
+        var r: Rect2 = GameConfig.ROOM_RECT.grow(-radius - 10.0)
+        p.x = clampf(p.x, r.position.x, r.end.x)
+        p.y = clampf(p.y, r.position.y, r.end.y)
+        game.spawn_enemy(kind, p)
+        game.enemies_left += 1
+    game.fx.ring(position, affix_color, radius * 1.6, 0.32)
 
 
 func _draw() -> void:
@@ -636,17 +678,6 @@ func _draw() -> void:
         var aura := body_color
         aura.a = 0.18 + 0.10 * sin(wobble * 2.0)
         draw_circle(Vector2.ZERO, radius + 9.0, aura)
-        draw_arc(Vector2.ZERO, radius + 9.0, 0.0, TAU, 30, Color(1.0, 0.85, 0.35, 0.75), 2.0, true)
-        # 词缀徽记：头上一个小菱形，颜色就是这一局的词缀
-        if affix != "":
-            var ip := Vector2(radius * 0.72, -radius - 13.0)
-            var pts := PackedVector2Array([
-                ip + Vector2(0, -5.0), ip + Vector2(4.4, 0),
-                ip + Vector2(0, 5.0), ip + Vector2(-4.4, 0),
-            ])
-            draw_colored_polygon(pts, affix_color)
-            var ol := PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]])
-            draw_polyline(ol, Color(1, 1, 1, 0.75), 1.2, true)
 
     # 结盾者的护盾：一圈淡蓝，先破盾才有伤害
     if shield > 0.0:
@@ -670,13 +701,28 @@ func _draw() -> void:
     var flip := false
     if player != null:
         flip = player.position.x < position.x
-    var size := maxf(radius * 4.0, 74.0)
+    var size := maxf(radius * 4.2, 82.0)
     var frame_n := int(anim_phase) % 4
     if charge_state == 1 or fuse > 0.0 or telegraph > 0.0:
         frame_n = 1          # 蓄力 / 自爆 / 瞄准：统一用压扁帧当“前摇”
-    if not GameArt.blit_frame(self, art_id, "f", frame_n, Vector2.ZERO, size, col, flip):
-        if not GameArt.blit_flip(self, art_id, Vector2.ZERO, size, col, flip):
+    # v15：贴图只吃很轻的主题色（0.20），保住立绘本身的配色；元素状态仍靠 col 叠上去
+    var art_tint := Color(1.0, 1.0, 1.0, col.a).lerp(col, 0.20)
+    if not GameArt.blit_frame(self, art_id, "f", frame_n, Vector2.ZERO, size, art_tint, flip):
+        if not GameArt.blit_flip(self, art_id, Vector2.ZERO, size, art_tint, flip):
             _draw_fallback(col)
+
+    # ---- 精英标记画在立绘之上，否则金环与词缀徽记会被贴图整个盖掉 ----
+    if elite:
+        draw_arc(Vector2.ZERO, radius + 11.0, 0.0, TAU, 30, Color(1.0, 0.85, 0.35, 0.50), 2.0, true)
+        if affix != "":
+            var ip := Vector2(radius * 0.92, -radius - 22.0)
+            var pts := PackedVector2Array([
+                ip + Vector2(0, -6.4), ip + Vector2(5.6, 0),
+                ip + Vector2(0, 6.4), ip + Vector2(-5.6, 0),
+            ])
+            draw_colored_polygon(pts, affix_color)
+            var ol := PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]])
+            draw_polyline(ol, Color(1, 1, 1, 0.85), 1.4, true)
 
     # ---- 状态光环 ----
     if burn_t > 0.0:

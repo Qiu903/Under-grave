@@ -2,7 +2,7 @@ extends CharacterBody2D
 ## 玩家：移动、瞄准、射击、冲刺、主动技能，以及全部成长属性。
 
 const BODY_RADIUS := 11.0
-const ART_SIZE := 72.0          # v11：主角立绘从 96 缩到 72，房间显得更开阔
+const ART_SIZE := 80.0          # v15：新立绘细节多，从 72 提到 80 让轮廓和武器看得清
 const HAND_X := 20.0
 const HAND_Y := 15.0
 const MUZZLE := 26.0
@@ -20,6 +20,9 @@ var game = null
 var character: Dictionary = {}
 var weapon: Dictionary = {}
 var weapon_id := "pistol"
+# ---- v17：祭坛淬炼 ----
+var weapon_element := ""      # 淬炼附上的元素，非空时覆盖武器自带元素
+var forge_level := 0          # 层数：每层伤害 +12%、射速 +6%，最多 3 层
 var anim_t := 0.0
 var run_phase := 0.0          # 跑步帧相位：跟位移绑定，脚不打滑
 var idle_phase := 0.0
@@ -75,6 +78,8 @@ var frenzy_t := 0.0
 var frenzy_level := 0
 var swap_haste := 0.0
 var shield_break_cd := 0.0
+## v15：完美闪避后的短时增伤窗口，鼓励玩家往弹幕缝里钻
+var dodge_buff_t := 0.0
 var afterimages: Array = []
 var art_id := ""
 
@@ -202,6 +207,7 @@ func _physics_process(delta: float) -> void:
     frenzy_t = maxf(0.0, frenzy_t - delta)
     swap_haste = maxf(0.0, swap_haste - delta)
     shield_break_cd = maxf(0.0, shield_break_cd - delta)
+    dodge_buff_t = maxf(0.0, dodge_buff_t - delta)
     since_hit += delta
     flash = maxf(0.0, flash - delta * 5.0)
     recoil = maxf(0.0, recoil - delta * 12.0)
@@ -348,16 +354,17 @@ func _try_fire() -> void:
         return
     energy -= cost
 
-    # 连杀狂热 / 切枪加速都作用在射速上，和永久强化乘算
+    # 连杀狂热 / 切枪加速 / 祭坛淬炼都作用在射速上，和永久强化乘算
     var rate_bonus := 1.0
     if frenzy_t > 0.0:
         rate_bonus *= 1.0 + 0.10 * float(frenzy_level)
     if swap_haste > 0.0:
         rate_bonus *= 1.22
+    rate_bonus *= 1.0 + 0.06 * float(forge_level)
     fire_cd = float(weapon["rate"]) / maxf(0.1, rate_mult * rate_bonus)
 
     var crit := randf() < clampf(crit_chance + float(weapon.get("crit_bonus", 0.0)), 0.0, 0.9)
-    var dmg: float = float(weapon["dmg"]) * dmg_mult
+    var dmg: float = float(weapon["dmg"]) * dm() * (1.0 + 0.12 * float(forge_level))
     if crit:
         dmg *= crit_mult
 
@@ -366,7 +373,7 @@ func _try_fire() -> void:
     if n > 1:
         spread = maxf(spread, deg_to_rad(6.0))
     var base := aim.angle()
-    var el := str(weapon.get("element", ""))
+    var el := weapon_element if weapon_element != "" else str(weapon.get("element", ""))
     var muzzle_origin := global_position + _hand_offset(aim.x < 0.0)
 
     var stats := {
@@ -524,7 +531,7 @@ func _charge_touch() -> void:
         var hit_r: float = float(e.get("hit_radius")) if e.get("hit_radius") != null else float(e.radius)
         if position.distance_to(e.position) < 30.0 + hit_r:
             charge_hits.append(e)
-            e.take_damage(45.0 * dmg_mult, dash_dir)
+            e.take_damage(45.0 * dm(), dash_dir)
             game.fx.burst(e.position, character["color"], 10, 200.0, 2.5)
             game.hitstop(0.05)
     if dash_time <= 0.0:
@@ -544,7 +551,7 @@ func _skill_nova() -> void:
     for i in n:
         var a := TAU * float(i) / float(n)
         var d := Vector2(cos(a), sin(a))
-        game.spawn_bullet(global_position + d * 20.0, d, stats, true, 20.0 * dmg_mult, false)
+        game.spawn_bullet(global_position + d * 20.0, d, stats, true, 20.0 * dm(), false)
     game.fx.ring(global_position, character["color"], 120.0, 0.45)
 
 
@@ -567,7 +574,7 @@ func _skill_blink() -> void:
             continue
         var dist: float = dest.distance_to(e.position)
         if dist < 110.0:
-            e.take_damage(60.0 * dmg_mult, (e.position - dest).normalized())
+            e.take_damage(60.0 * dm(), (e.position - dest).normalized())
     game.hitstop(0.06)
 
 
@@ -575,7 +582,7 @@ func _skill_turret() -> void:
     var t = TURRET_SCENE.instantiate()
     game.turrets.add_child(t)
     t.global_position = global_position + aim * 40.0
-    t.setup(game, 12.0, 4.0, 9.0 * dmg_mult * turret_mult)
+    t.setup(game, 12.0, 4.0, 9.0 * dm() * turret_mult)
 
 
 # ============================================================
@@ -588,6 +595,12 @@ func apply_slow(dur: float, mult := 0.62) -> void:
     slow_mult = mult
     if game != null:
         game.fx.ring(global_position, Color(0.68, 0.48, 0.98), 44.0, 0.35)
+
+
+## v17：踩在元素地板上的移速（每帧续一小段，不打减速环特效）
+func zone_speed(mult: float) -> void:
+    slow_timer = maxf(slow_timer, 0.20)
+    slow_mult = mult
 
 
 func take_damage(amount: float, from_dir: Vector2 = Vector2.ZERO) -> void:
@@ -634,6 +647,11 @@ func heal(n: float) -> void:
 
 func add_energy(n: float) -> void:
     energy = minf(max_energy, energy + n)
+
+
+## 实时伤害乘子：永久强化 × 完美闪避的短时增伤
+func dm() -> float:
+    return dmg_mult * (1.25 if dodge_buff_t > 0.0 else 1.0)
 
 
 func on_kill() -> void:
@@ -767,8 +785,7 @@ func _draw() -> void:
     # 冲刺残影：一排越往后越淡的同款贴图（平铺视角，只翻转不旋转）
     for a in afterimages:
         var k: float = clampf(float(a["life"]) / float(a["max"]), 0.0, 1.0)
-        var c := base_color
-        c.a = k * 0.30
+        var c := Color(1.0, 1.0, 1.0, k * 0.30)
         GameArt.blit_flip(self, art_id, (a["pos"] as Vector2) - global_position,
                 ART_SIZE, c, bool(a.get("flip", false)))
 
@@ -783,6 +800,16 @@ func _draw() -> void:
         draw_circle(Vector2.ZERO, BODY_RADIUS + 6.0, sh)
         draw_arc(Vector2.ZERO, BODY_RADIUS + 6.0, 0.0, TAU, 28, Color(0.45, 0.75, 1.0, 0.55), 2.0, true)
 
+    # v15：完美闪避的增伤窗口，身上挂一圈跳动的金环，看得见还剩多久
+    if dodge_buff_t > 0.0:
+        var dk: float = clampf(dodge_buff_t / 3.0, 0.0, 1.0)
+        var gc := Color(1.0, 0.85, 0.42, 0.35 + 0.30 * dk)
+        draw_arc(Vector2.ZERO, BODY_RADIUS + 10.0, 0.0, TAU, 26, gc, 2.4, true)
+        for i in 3:
+            var ga: float = anim_t * 1.6 + TAU * float(i) / 3.0
+            var gp := Vector2(cos(ga), sin(ga)) * (BODY_RADIUS + 10.0)
+            draw_circle(gp, 2.6, Color(1.0, 0.93, 0.66, 0.75))
+
     var off := -aim * recoil * 3.0
     var moving: bool = velocity.length() > 20.0
     var bob := sin(anim_t) * (1.8 if moving else 0.7)
@@ -791,13 +818,19 @@ func _draw() -> void:
     # 序列帧：跑动四帧 / 待机两帧；缺帧时退回单张立绘
     var suffix := "run" if moving else "idle"
     var fn := (int(run_phase) % 4) if moving else (int(idle_phase) % 2)
-    var drawn := GameArt.blit_frame(self, art_id, suffix, fn, off, ART_SIZE, col, flip)
+    # v15：新立绘自带配色，贴图改用接近纯白的调制，只在受击时提亮，
+    # 不再用角色主题色乘算（否则银甲会被压成土黄）
+    var art_tint := Color(1.0, 1.0, 1.0, col.a)
+    if flash > 0.0:
+        art_tint = art_tint.lerp(Color(2.0, 2.0, 2.0), flash * 0.45)
+    var drawn := GameArt.blit_frame(self, art_id, suffix, fn, off, ART_SIZE, art_tint, flip)
     if not drawn:
-        drawn = GameArt.blit_flip(self, art_id, off, ART_SIZE, col, flip)
+        drawn = GameArt.blit_flip(self, art_id, off, ART_SIZE, art_tint, flip)
     if not drawn:
         _draw_fallback(col)
 
-    _draw_held_weapon(col, flip, off)
+    # 武器皮肤自带配色，同样只吃白色调制（保留无敌时的半透明）
+    _draw_held_weapon(Color(1.0, 1.0, 1.0, col.a), flip, off)
 
     # 枪口火光：贴图负责枪身，这一团光负责“刚开过火”
     if muzzle > 0.0:

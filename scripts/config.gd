@@ -44,4 +44,5 @@ const ROOM_TINT := {
     "challenge": Color(0.175, 0.085, 0.110),
     "trap": Color(0.160, 0.085, 0.080),
     "rest": Color(0.085, 0.145, 0.130),
+    "vault": Color(0.22, 0.17, 0.075),
 }

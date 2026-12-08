@@ -19,6 +19,11 @@ var start := Vector2i.ZERO
 var boss_cell := Vector2i.ZERO
 var floor_index := 1
 
+# v18：隐藏宝库。crack_from 是挂靠房间，crack_dir 是从它出发的方向
+var has_vault := false
+var crack_from := Vector2i(9999, 9999)
+var crack_dir := Vector2i.ZERO
+
 
 func generate(p_floor: int) -> void:
     floor_index = p_floor
@@ -76,6 +81,62 @@ func generate(p_floor: int) -> void:
             t = special[c]
         rooms[c] = _make_room(c, t)
 
+    _make_vault(cells)
+
+
+## v18：在某个已有房间旁边塞一间隐藏宝库，入口是一面裂痕墙。
+## 不连通道，不会出现在小地图上，只能靠墙上那道细裂纹猜到。
+func _make_vault(cells: Array[Vector2i]) -> void:
+    has_vault = false
+    crack_from = Vector2i(9999, 9999)
+    crack_dir = Vector2i.ZERO
+    if randf() > 0.55:
+        return
+    var anchors: Array[Vector2i] = []
+    for c in cells:
+        var t := str(rooms[c]["type"])
+        if t == "start" or t == "boss":
+            continue
+        anchors.append(c)
+    anchors.shuffle()
+    for a in anchors:
+        for d in DIRS:
+            var nc: Vector2i = a + d
+            if absi(nc.x) > MAX_RADIUS + 1 or absi(nc.y) > MAX_RADIUS + 1:
+                continue
+            if rooms.has(nc):
+                continue
+            rooms[nc] = _make_vault_room(nc)
+            has_vault = true
+            crack_from = a
+            crack_dir = d
+            return
+
+
+func _make_vault_room(cell: Vector2i) -> Dictionary:
+    var c: Vector2 = GameConfig.ROOM_RECT.get_center()
+    return {
+        "cell": cell,
+        "type": "vault",
+        "cleared": true,
+        "visited": false,
+        "hidden": true,
+        "obstacles": [],
+        "layout": "open",
+        "spawns": [],
+        "items": [
+            {"kind": "chest", "pos": c + Vector2(-130, -10), "taken": false, "price": 0},
+            {"kind": "chest", "pos": c + Vector2(130, -10), "taken": false, "price": 0},
+        ],
+        "barrels": [],
+        "barrels_gone": [],
+        "traps": [],
+        "zones": [],
+        "wave_total": 1,
+        "chest_epic": true,
+        "vault_gold": 48 + floor_index * 22,
+    }
+
 
 func has_room(cell: Vector2i) -> bool:
     return rooms.has(cell)
@@ -116,6 +177,7 @@ func _make_room(cell: Vector2i, type: String) -> Dictionary:
         "barrels": [],
         "barrels_gone": [],
         "traps": [],
+        "zones": [],
     }
 
     # 特殊房要留出完整的仪式 / 陈列空间：普通房、精英房、挑战房、陷阱房摆地形
@@ -135,11 +197,27 @@ func _make_room(cell: Vector2i, type: String) -> Dictionary:
         "elite":
             data["spawns"] = _make_elite_spawns()
             data["wave2"] = _make_elite_wave2()
+            if floor_index >= 3 and randf() < 0.30:
+                data["wave3"] = _make_wave_for(floor_index, 3)
         "challenge":
             data["spawns"] = _make_challenge_spawns()
             data["wave2"] = _make_challenge_wave2()
+            if floor_index >= 3 and randf() < 0.45:
+                data["wave3"] = _make_wave_for(floor_index, 3)
         _:
             data["spawns"] = _make_spawns(floor_index)
+            # v16：普通房也可能打到第二 / 第三波，越深越常见
+            if randf() < _wave2_chance():
+                data["wave2"] = _make_wave_for(floor_index, 2)
+                if randf() < _wave3_chance():
+                    data["wave3"] = _make_wave_for(floor_index, 3)
+
+    var wave_total := 1
+    if data.has("wave2"):
+        wave_total = 2
+    if data.has("wave3"):
+        wave_total = 3
+    data["wave_total"] = wave_total
 
     if type == "treasure":
         data["items"] = [{
@@ -177,10 +255,13 @@ func _make_room(cell: Vector2i, type: String) -> Dictionary:
         s["pos"] = _spawn_pos(data["obstacles"])
     for s in data.get("wave2", []):
         s["pos"] = _spawn_pos(data["obstacles"])
+    for s in data.get("wave3", []):
+        s["pos"] = _spawn_pos(data["obstacles"])
 
     if type == "normal" or type == "elite" or type == "challenge":
         data["barrels"] = _make_containers(data["obstacles"], data["spawns"])
         data["traps"] = _make_traps(data["obstacles"], data["spawns"], type)
+        data["zones"] = _make_zones(data["obstacles"])
 
     return data
 
@@ -260,6 +341,40 @@ func _make_traps(obstacles: Array, spawns: Array, type: String) -> Array:
     return out
 
 
+## v17：元素地板。1-2 块，避开石头和地刺，可以铺在房间中间（中间才有打法价值）
+func _make_zones(obstacles: Array) -> Array:
+    var out: Array = []
+    var r: Rect2 = GameConfig.ROOM_RECT.grow(-86)
+    var kinds := ["oil", "water", "ice", "bog"]
+    var count := 1 + randi() % 2
+    if floor_index >= 3 and randf() < 0.45:
+        count += 1
+    for i in count:
+        for k in 50:
+            var p := Vector2(randf_range(r.position.x, r.end.x), randf_range(r.position.y, r.end.y))
+            var bad := false
+            for ob in obstacles:
+                if (ob as Rect2).grow(56.0).has_point(p):
+                    bad = true
+                    break
+            if bad:
+                continue
+            for z in out:
+                if p.distance_to(z["pos"]) < 150.0:
+                    bad = true
+                    break
+            if bad:
+                continue
+            out.append({
+                "kind": kinds[randi() % kinds.size()],
+                "pos": p,
+                "radius": randf_range(64.0, 92.0),
+                "phase": randf() * 6.0,
+            })
+            break
+    return out
+
+
 func _spawn_pos(obstacles: Array) -> Vector2:
     var r: Rect2 = GameConfig.ROOM_RECT.grow(-120)
     var center: Vector2 = GameConfig.ROOM_RECT.get_center()
@@ -284,6 +399,43 @@ func _make_spawns(f: int) -> Array:
         # 二层起，普通房里也可能混进一只精英：房间变多之后单间压力不能掉
         var elite := f >= 2 and randf() < (0.10 + 0.05 * float(f - 2))
         out.append({"kind": _pick_kind(f), "elite": elite})
+    return out
+
+
+## v16：普通房出第二波的概率——第一层还给玩家留一点轻松，越往下越密
+func _wave2_chance() -> float:
+    if floor_index <= 1:
+        return 0.45
+    if floor_index == 2:
+        return 0.62
+    if floor_index == 3:
+        return 0.72
+    return 0.78
+
+
+## 只有已经有第二波的房间才可能抽到第三波
+func _wave3_chance() -> float:
+    if floor_index <= 1:
+        return 0.0
+    if floor_index == 2:
+        return 0.16
+    if floor_index == 3:
+        return 0.28
+    return 0.34
+
+
+## v16：通用波次——第二波数量略少但更硬，第三波压一到两只精英收尾
+func _make_wave_for(f: int, index: int) -> Array:
+    var out: Array = []
+    if index == 2:
+        var n2 := clampi(2 + f, 3, 7)
+        for i in n2:
+            out.append({"kind": _pick_kind(f), "elite": f >= 2 and randf() < 0.18})
+    else:
+        var n3 := clampi(1 + f, 2, 5)
+        var elites := 2 if f >= 4 else 1
+        for i in n3:
+            out.append({"kind": _pick_kind(f), "elite": i < elites})
     return out
 
 
@@ -356,17 +508,21 @@ func _pick_kind(f: int) -> String:
     return pool[randi() % pool.size()]
 
 
-## 祭坛：两个货位，一个用血换、一个用钱换
+## 祭坛：血祭 / 随机强化 / 武器淬炼，三种代价三种收益
 func _make_altar_items() -> Array:
     var c: Vector2 = GameConfig.ROOM_RECT.get_center()
     return [
         {
-            "kind": "altar_blood", "pos": c + Vector2(-150.0, 40.0),
+            "kind": "altar_blood", "pos": c + Vector2(-190.0, 40.0),
             "price": 0, "taken": false,
         },
         {
-            "kind": "altar_gold", "pos": c + Vector2(150.0, 40.0),
+            "kind": "altar_gold", "pos": c + Vector2(190.0, 40.0),
             "price": 75, "taken": false,
+        },
+        {
+            "kind": "altar_forge", "pos": c + Vector2(0.0, 165.0),
+            "price": 90, "taken": false,
         },
     ]
 
