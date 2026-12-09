@@ -48,6 +48,11 @@ var total_floors := 3
 var kills := 0
 var gold := 0
 var run_time := 0.0
+# v27：结算页要回顾的两件事——这局签过哪些契约、走过哪些层的词缀
+var run_pacts: Array = []
+var run_mods: Array = []
+# v28：只属于当前这一层的契约后果，叠在左上状态卡第三行，签完马上看得见
+var floor_pacts: Array = []
 var hint := ""
 var hint_time := 0.0
 var fade := 0.0
@@ -88,6 +93,18 @@ var _slow_until := 0
 var white_flash := 0.0
 var endless := false
 
+# ---- v20：局内悬赏（每层一条，换层重抽） ----
+var bounty: Dictionary = {}
+var bounty_val := 0
+var bounty_done := false
+var bounty_failed := false
+var bounty_soul := 0
+var bounty_count := 0
+var bounty_dmg0 := 0.0
+var floor_rooms := 0
+var floor_time := 0.0
+var chosen_index := 0
+
 # ---- v4：压力与应变 ----
 var room_time := 0.0
 var enrage := 0.0
@@ -103,6 +120,11 @@ var _iact_node = null
 var music_on := true
 var _music: AudioStreamPlayer = null
 var _music_id := ""
+# v25：工具场景（test_drive / shot_*）置真，存档走 save_test.cfg
+var use_test_save := false
+# v26：本房间的战场痕迹（血迹 / 焦痕）。清房不清、换房才清
+var floor_marks: Array = []
+const FLOOR_MARK_MAX := 40
 var _hitstop_until := 0
 var _shake := 0.0
 var _shop_cd := 0.0
@@ -117,6 +139,10 @@ var crack_broken := false
 
 func _ready() -> void:
     randomize()
+    # v25：截图 / 回归这些工具场景一律走独立存档，别把“开局 +1 局”算到玩家头上
+    var cs := get_tree().current_scene
+    if cs != null and not str(cs.scene_file_path).ends_with("main.tscn"):
+        use_test_save = true
     _setup_input()
     _setup_audio()
     _setup_music()
@@ -308,12 +334,19 @@ func _process(delta: float) -> void:
             combo = 0
     # 房间里待太久 → 怪群激怒，速度最多 +50%，堵死“无限跑圈”
     if state == "playing" and dungeon != null:
+        floor_time += delta
         var cur: Dictionary = dungeon.rooms[current_cell]
         if bool(cur["cleared"]):
             enrage = 0.0
         else:
             room_time += delta
             enrage = clampf((room_time - 22.0) / 18.0, 0.0, 1.0)
+        # 限时悬赏一旦过点就当场判负，别等清完房才告诉玩家
+        if not bounty_done and not bounty_failed \
+                and str(bounty.get("kind", "")) == "speedrun" \
+                and floor_time > float(bounty.get("limit", 75.0)):
+            bounty_failed = true
+            hint_msg("悬赏超时：%s" % str(bounty.get("name", "")), 2.2)
 
     if fade > 0.0:
         fade = maxf(0.0, fade - delta * 2.2)
@@ -434,6 +467,16 @@ func _check_items(_delta: float) -> void:
             else:
                 interact_text = "武器淬炼（伤害 +12%% / 射速 +6%%　第 %d 层）　%d 金币" % [
                     player.forge_level + 1 if player != null else 1, int(item.get("price", 90))]
+        elif str(item["kind"]).begins_with("pact_"):
+            var pd: Dictionary = _pact_data(item)
+            if bool(item.get("taken", false)):
+                interact_text = "%s　·　已签下" % str(pd.get("name", "契约"))
+            elif str(item["kind"]) == "pact_blood" and player != null \
+                    and player.hp < player.max_hp * 0.25:
+                interact_text = "血契　·　血量不足 25%，石头不认"
+            else:
+                interact_text = "%s　·　%s　→　%s" % [
+                    str(pd.get("name", "契约")), str(pd.get("cost", "")), str(pd.get("gain", ""))]
         else:
             var price := int(item.get("price", 0))
             var afford: bool = gold >= price
@@ -483,6 +526,17 @@ func _use_item(data: Dictionary, item: Dictionary) -> void:
         return
     if kind == "altar_forge":
         _altar_forge(item)
+        return
+
+    # v21 契约房：三块石头各是一种交易，全都不收金币
+    if kind == "pact_blood":
+        _pact_blood(item)
+        return
+    if kind == "pact_iron":
+        _pact_iron(item)
+        return
+    if kind == "pact_wind":
+        _pact_wind(item)
         return
 
     # v13 休息房：一口泉水，回血三成、能量与体力拉满，只能用一次
@@ -614,6 +668,77 @@ func _altar_forge(item: Dictionary) -> void:
         GameData.ELEMENT_NAME.get(player.weapon_element, player.weapon_element)], 2.8)
 
 
+## v21 血契：当场放一笔血，换本局一条伤害线。
+## 和祭坛血祭的区别：血祭砍上限（永久变脆），血契只扣当前血（当下可能被秒）
+func _pact_blood(item: Dictionary) -> void:
+    if player == null or bool(item.get("taken", false)):
+        return
+    if player.hp < player.max_hp * 0.25:
+        play_sfx("ui")
+        hint_msg("血太少，契约石没有回应", 1.7)
+        return
+    var cost: float = player.hp * 0.40
+    player.hp = maxf(1.0, player.hp - cost)
+    player.dmg_mult *= 1.25
+    item["taken"] = true
+    run_pacts.append("血")
+    floor_pacts.append("血 +25% 伤害")
+    play_sfx("levelup")
+    white_flash = 0.22
+    shake(4.0)
+    var col := Color(0.95, 0.32, 0.36)
+    fx.text(item["pos"] + Vector2(0, -34), cost, true, col)
+    fx.ring(item["pos"], col, 118.0, 0.55)
+    fx.burst(item["pos"], col, 26, 250.0, 3.0)
+    hint_msg("签下血契：生命 -%d　伤害 +25%%" % int(cost), 2.6)
+
+
+## v21 铁契：把这一层剩下的敌人调硬，换现金。钱立刻到手，代价马上生效
+## v23 打磨：加成改成加法。原来按 ×1.40 叠在楼层词缀上，碰“血月”会乘到 1.58、
+## 碰“死寂”只剩 1.40 出头一点，同一块石碑在不同层的手感差太多
+func _pact_iron(item: Dictionary) -> void:
+    if bool(item.get("taken", false)):
+        return
+    gold += 95
+    floor_mod = floor_mod.duplicate(true)
+    floor_mod["enemy_hp"] = float(floor_mod.get("enemy_hp", 1.0)) + 0.40
+    floor_mod["enemy_dmg"] = float(floor_mod.get("enemy_dmg", 1.0)) + 0.12
+    item["taken"] = true
+    run_pacts.append("铁")
+    floor_pacts.append("铁 +40% 敌血")
+    play_sfx("pickup")
+    var col := Color(0.76, 0.78, 0.88)
+    fx.text(item["pos"] + Vector2(0, -34), 95, false)
+    fx.ring(item["pos"], col, 110.0, 0.5)
+    fx.burst(item["pos"], col, 24, 230.0, 2.8)
+    hint_msg("签下铁契：+95 金币　本层余下房间敌人更硬", 2.6)
+
+
+## v21 风契：敌人跑得更快，自己也跑得更快 —— 能不能吃到收益看你走位
+func _pact_wind(item: Dictionary) -> void:
+    if player == null or bool(item.get("taken", false)):
+        return
+    player.speed *= 1.08
+    player.pact_rate *= 1.06
+    floor_mod = floor_mod.duplicate(true)
+    floor_mod["enemy_speed"] = float(floor_mod.get("enemy_speed", 1.0)) + 0.28
+    item["taken"] = true
+    run_pacts.append("风")
+    floor_pacts.append("风 +28% 敌速")
+    play_sfx("levelup")
+    var col := Color(0.45, 0.86, 0.95)
+    fx.ring(item["pos"], col, 112.0, 0.55)
+    fx.burst(item["pos"], col, 24, 240.0, 3.0)
+    hint_msg("签下风契：移速 +8%　射速 +6%　本层敌人提速", 2.6)
+
+
+func _pact_data(item: Dictionary) -> Dictionary:
+    for pa in GameData.PACTS:
+        if str(pa["kind"]) == str(item.get("kind", "")):
+            return pa
+    return {}
+
+
 func _pickup_label(p) -> String:
     if str(p.kind) == "weapon":
         var w: Dictionary = GameData.WEAPONS.get(str(p.weapon_id), {})
@@ -691,6 +816,7 @@ func _check_portal() -> void:
 func start_run(idx: int) -> void:
     idx = clampi(idx, 0, GameData.CHARACTERS.size() - 1)
     chosen_char = GameData.CHARACTERS[idx]
+    chosen_index = idx
 
     if player != null and is_instance_valid(player):
         player.queue_free()
@@ -708,7 +834,13 @@ func start_run(idx: int) -> void:
     damage_dealt = 0.0
     damage_taken = 0.0
     rooms_cleared = 0
+    bounty_soul = 0
+    bounty_count = 0
+    bounty = {}
     floor_mod = {}
+    run_pacts = []
+    run_mods = []
+    floor_pacts = []
     upgrade_options = []
     _pending_upgrade = false
     _dead_handled = false
@@ -733,10 +865,16 @@ func start_run(idx: int) -> void:
 func _start_floor(index: int, carry: bool) -> void:
     floor_index = index
     floor_mod = _roll_floor_mod(index)
+    floor_pacts = []
+    run_mods.append(str(floor_mod.get("name", "")))
     crack_broken = false
+    floor_rooms = 0
+    floor_time = 0.0
     _clear_entities()
     dungeon = DUNGEON_SCRIPT.new()
+    dungeon.base_floors = total_floors
     dungeon.generate(index)
+    _roll_bounty()
     current_cell = dungeon.start
     _enter_room(dungeon.start, Vector2i.ZERO, carry)
     fade = 1.0
@@ -766,8 +904,99 @@ func mod_v(key: String, base := 1.0) -> float:
     return base * float(floor_mod.get(key, 1.0))
 
 
+## v20：每层抽一条悬赏，上一层那条排除掉，避免连着两层做同一件事
+func _roll_bounty() -> void:
+    var pool: Array = []
+    var last_id := str(bounty.get("id", ""))
+    var boss_layer := false
+    if dungeon != null:
+        for c in dungeon.rooms.keys():
+            if str(dungeon.rooms[c]["type"]) == "boss":
+                boss_layer = true
+                break
+    for b in GameData.BOUNTIES:
+        var bid := str(b["id"])
+        if bid == last_id and GameData.BOUNTIES.size() > 1:
+            continue
+        # 首领层要打 boss，“限时清房”“无伤清房”几乎必失败，只留能打的
+        if boss_layer and (bid == "speedrun" or bid == "flawless"):
+            continue
+        pool.append(b)
+    var picked: Dictionary = pool[randi() % pool.size()]
+    bounty = picked.duplicate(true)
+    # v23 打磨：收割目标按层数缩放。第一层怪本来就少，写死 12 只几乎做不完，
+    # 越往后怪越多目标也该跟着涨，才有“这层有件正事要办”的分量
+    if str(bounty.get("id", "")) == "slaughter":
+        var tgt: int = clampi(8 + floor_index * 2, 10, 16)
+        bounty["target"] = tgt
+        bounty["text"] = "击杀 %d 只敌人" % tgt
+    bounty_val = 0
+    bounty_done = false
+    bounty_failed = false
+    bounty_dmg0 = damage_taken
+
+
+## 悬赏埋点：只有与本层悬赏同类的行为才计数
+func bounty_add(space: String, n := 1) -> void:
+    if bounty.is_empty() or bounty_done or bounty_failed:
+        return
+    var kind := str(bounty.get("kind", ""))
+    match kind:
+        "flawless":
+            if space == "hurt":
+                bounty_failed = true
+                hint_msg("悬赏失败：%s　·　本层掉血了" % str(bounty.get("name", "")), 2.2)
+                return
+            if space != "room":
+                return
+            bounty_val += n
+        "speedrun":
+            if space != "room":
+                return
+            bounty_val += n
+            if floor_time > float(bounty.get("limit", 75.0)):
+                bounty_failed = true
+                hint_msg("悬赏超时：%s" % str(bounty.get("name", "")), 2.2)
+                return
+        _:
+            if space != kind:
+                return
+            bounty_val += n
+    _bounty_check()
+
+
+## 达标即结算：金币当场入袋，魂火先记本局，死亡 / 通关时随结算一起入账
+func _bounty_check() -> void:
+    if bounty.is_empty() or bounty_done or bounty_failed:
+        return
+    if bounty_val < int(bounty.get("target", 1)):
+        return
+    bounty_done = true
+    var g := int(bounty.get("gold", 0))
+    var s := int(bounty.get("soul", 0))
+    gold += g
+    bounty_soul += s
+    bounty_count += 1
+    var c: Color = bounty.get("color", Color.WHITE)
+    if player != null and is_instance_valid(player):
+        fx.ring(player.global_position, c, 128.0, 0.55)
+        fx.burst(player.global_position, c, 24, 250.0, 2.8)
+    var msg := "悬赏完成：%s　+%d 金币" % [str(bounty.get("name", "")), g]
+    if s > 0:
+        msg += "　+%d 魂火" % s
+    hint_msg(msg, 2.6)
+    play_sfx("levelup")
+    shake(5.0)
+
+
+## 玩家掉血回调：无伤悬赏在这里判负
+func on_player_damaged() -> void:
+    bounty_add("hurt")
+
+
 func _enter_room(cell: Vector2i, from_dir: Vector2i, carry := false) -> void:
     current_cell = cell
+    floor_marks.clear()
     var data: Dictionary = dungeon.rooms[cell]
     _play_music("boss" if str(data["type"]) == "boss" else "dungeon")
     room_time = 0.0
@@ -828,6 +1057,18 @@ func _place_player(from_dir: Vector2i, carry: bool) -> void:
     player.velocity = Vector2.ZERO
 
 
+## v27：首领场地一句话说明，配合进房播报的第二段
+func _arena_tip(arena: String) -> String:
+    match arena:
+        "熔岩池":
+            return "熔岩池：站在上面每 0.36 秒掉 6 血，怪也会被烧"
+        "导电水":
+            return "导电水：泡在里面持续电击，玩家掉 4、怪掉 9"
+        "毒沼四角":
+            return "毒沼：四角沼泽既掉血又拖慢移速，别在角上纠缠"
+    return ""
+
+
 func _populate_room(data: Dictionary) -> void:
     var t := str(data["type"])
 
@@ -847,7 +1088,24 @@ func _populate_room(data: Dictionary) -> void:
         enemies_left = 1
         play_sfx("boss")
         shake(14.0)
-        hint_msg("首领：%s" % str(info.get("name", "?")), 3.0)
+        var arena := str(data.get("arena", ""))
+        var btxt := "首领：%s" % str(info.get("name", "?"))
+        if arena != "":
+            btxt += "　·　场地 %s" % arena
+            if floor_index > total_floors:
+                btxt += "（深层扩展）"
+        hint_msg(btxt, 3.0)
+        # v27：场地效果原来只在读代码时知道，玩家踩上去才发现掉血。
+        # 名字播完 2.2 秒再补一句怎么躲；只在还站在同一条 boss 房时才提示
+        if arena != "":
+            var at_cell := current_cell
+            var atip := _arena_tip(arena)
+            if atip != "":
+                var atmr := get_tree().create_timer(2.2)
+                atmr.timeout.connect(func() -> void:
+                    if state == "playing" and current_cell == at_cell:
+                        hint_msg(atip, 3.4)
+                )
         return
 
     var spawns: Array = data["spawns"]
@@ -923,6 +1181,14 @@ func back_to_menu() -> void:
     hint_time = 0.0
     fade = 0.0
     _play_music("dungeon")
+
+
+## v20：结算页直接重开，省掉“回标题再选一次角色”那一步
+func restart_run() -> void:
+    if chosen_char.is_empty():
+        back_to_menu()
+        return
+    start_run(chosen_index)
 
 
 # ============================================================
@@ -1098,12 +1364,25 @@ func spawn_bullet(pos: Vector2, dir: Vector2, s: Dictionary, from_player: bool, 
     b.setup(dir, s, dmg, from_player, self, crit, chain_left)
 
 
+## v26：击杀 / 爆炸在地板上留痕。房间越打越“脏”，清房之后还能看出这屋刚打过
+func add_floor_mark(pos: Vector2, kind: String) -> void:
+    floor_marks.append({
+        "pos": pos,
+        "kind": kind,
+        "seed": randi() % 4096,
+    })
+    if floor_marks.size() > FLOOR_MARK_MAX:
+        floor_marks.pop_front()
+
+
 func on_enemy_killed(e, credit := true) -> void:
     enemies_left = maxi(0, enemies_left - 1)
+    add_floor_mark(e.position, "blood")
 
     if credit:
         kills += 1
         kills_since_upgrade += 1
+        bounty_add("kill")
         combo += 1
         combo_timer = 3.0
         best_combo = maxi(best_combo, combo)
@@ -1138,6 +1417,7 @@ func _death_explosion(pos: Vector2, dmg: float) -> void:
     if _exploding:
         return
     _exploding = true
+    add_floor_mark(pos, "scorch")
     fx.ring(pos, Color(1.0, 0.65, 0.30), 90.0, 0.35)
     fx.burst(pos, Color(1.0, 0.70, 0.30), 12, 250.0, 3.0)
     play_sfx("explode")
@@ -1261,6 +1541,8 @@ func _check_clear() -> void:
 
     data["cleared"] = true
     rooms_cleared += 1
+    floor_rooms += 1
+    bounty_add("room")
     _build_walls(true)
     play_sfx("door")
 
@@ -1328,13 +1610,14 @@ func _spawn_zones(data: Dictionary) -> void:
         zones_layer.add_child(z)
         z.game = self
         z.setup(str(entry["kind"]), float(entry.get("radius", 76.0)),
-                float(entry.get("phase", 0.0)))
+                float(entry.get("phase", 0.0)), str(entry.get("state", "")))
 
 
 ## 木桶炸掉后把位置记进房间数据：再回到这间房不会原地刷新
 func on_barrel_destroyed(pos: Vector2) -> void:
     if dungeon == null or not dungeon.rooms.has(current_cell):
         return
+    bounty_add("barrel")
     var data: Dictionary = dungeon.rooms[current_cell]
     var gone: Array = data.get("barrels_gone", [])
     for entry in data.get("barrels", []):
@@ -1495,11 +1778,28 @@ func on_boss_phase(n: String, ph: int) -> void:
     var label := "狂暴"
     if ph == 2:
         label = "负伤"
-    hint_msg("%s　·　%s" % [n, label], 2.2)
+    # v29：二阶段顺手把脚下场地涨一圈，并写进这句播报里
+    var grew := _expand_arena_zones()
+    var tail := "　·　场地扩张" if grew else ""
+    hint_msg("%s　·　%s%s" % [n, label, tail], 2.4)
     var boss = get_tree().get_first_node_in_group("boss")
     if boss != null and is_instance_valid(boss):
         fx.ring(boss.position, Color(1.0, 0.55, 0.35), 180.0, 0.55, 5.0)
         fx.burst(boss.position, Color(1.0, 0.62, 0.35), 26, 320.0, 3.4)
+
+
+## v29：首领房里挂着的元素地板，二阶段各涨 15%（上限 132）
+func _expand_arena_zones() -> int:
+    if zones_layer == null:
+        return 0
+    var zgrow := 0
+    for z in zones_layer.get_children():
+        if z.has_method("expand"):
+            z.expand(1.15)
+            zgrow += 1
+    if zgrow > 0:
+        fx.ring(GameConfig.ROOM_RECT.get_center(), Color(1.0, 0.62, 0.30), 320.0, 0.5, 4.0)
+    return zgrow
 
 
 ## 同系强化凑满 3 个：给一次共鸣奖励
@@ -1736,6 +2036,18 @@ func char_card_rects() -> Array:
 func _unhandled_input(event: InputEvent) -> void:
     if event is InputEventKey and event.pressed and not event.echo:
         var k: int = event.keycode
+        # v24：显示大小。默认窗口 1600×900（1280×720 内容等比放大 1.25），F11 切全屏
+        if k == KEY_F11:
+            var cur := DisplayServer.window_get_mode()
+            if cur == DisplayServer.WINDOW_MODE_FULLSCREEN \
+                    or cur == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN:
+                DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+                hint_msg("窗口模式", 1.2)
+            else:
+                DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+                hint_msg("全屏　·　F11 切回窗口", 1.8)
+            _save_prefs()
+            return
         if k == KEY_M:
             music_on = not music_on
             if _music != null:
@@ -1746,6 +2058,7 @@ func _unhandled_input(event: InputEvent) -> void:
                 else:
                     _music.stop()
             hint_msg("音乐：%s" % ("开" if music_on else "关"), 1.0)
+            _save_prefs()
             return
         match state:
             "menu":
@@ -1797,7 +2110,10 @@ func _unhandled_input(event: InputEvent) -> void:
                     choose_upgrade(k - KEY_1)
                     return
             "dead", "win":
-                if k == KEY_R or k == KEY_ESCAPE:
+                if k == KEY_R:
+                    restart_run()
+                    return
+                if k == KEY_ESCAPE:
                     back_to_menu()
                     return
                 if k == KEY_N and state == "win":
@@ -1870,6 +2186,10 @@ func _on_mouse_move(pos: Vector2) -> void:
 # ============================================================
 
 func _save_path() -> String:
+    # v25：headless（自测）与工具场景（截图）落独立存档。原来每跑一轮回归都把
+    # total_runs 和 best_floor 写进玩家真存档，存档里那个 874 局就是这么长出来的
+    if use_test_save or DisplayServer.get_name() == "headless":
+        return "user://save_test.cfg"
     return "user://save.cfg"
 
 
@@ -1886,6 +2206,26 @@ func _load_save() -> void:
         var pid := str(perk["id"])
         perk_levels[pid] = clampi(int(cf.get_value("meta", pid, 0)), 0, int(perk["max"]))
     _refresh_meta()
+    # v25：音频与窗口偏好跟着存档走，不用每次启动再按一遍 M / F11
+    music_on = bool(cf.get_value("prefs", "music_on", music_on))
+    if bool(cf.get_value("prefs", "fullscreen", false)) \
+            and DisplayServer.get_name() != "headless":
+        DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+
+func _is_fullscreen() -> bool:
+    var mode := DisplayServer.window_get_mode()
+    return mode == DisplayServer.WINDOW_MODE_FULLSCREEN \
+            or mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN
+
+
+## 只动 [prefs] 段：先读旧文件再写，record / meta 一个字都不碰
+func _save_prefs() -> void:
+    var cf := ConfigFile.new()
+    cf.load(_save_path())
+    cf.set_value("prefs", "music_on", music_on)
+    cf.set_value("prefs", "fullscreen", _is_fullscreen())
+    cf.save(_save_path())
 
 
 func _save_records() -> void:
@@ -1894,6 +2234,8 @@ func _save_records() -> void:
     if kills > best_kills:
         best_kills = kills
     var cf := ConfigFile.new()
+    # v25：先读一遍，保住 [prefs] 段，不然一局结束就把窗口/静音设置抹了
+    cf.load(_save_path())
     cf.set_value("record", "best_floor", best_floor)
     cf.set_value("record", "best_kills", best_kills)
     cf.set_value("record", "total_runs", total_runs)
@@ -1972,7 +2314,7 @@ func _bank_soul() -> void:
         return
     _soul_banked = true
     var grade: Dictionary = run_grade()
-    last_soul_gain = GameData.soul_reward(kills, floor_index, str(grade["grade"]))
+    last_soul_gain = GameData.soul_reward(kills, floor_index, str(grade["grade"])) + bounty_soul
     soul += last_soul_gain
 
 

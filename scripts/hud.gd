@@ -249,31 +249,32 @@ func _draw_bottom() -> void:
 
         # 名称 / 稀有度 chip
         draw_string(font, Vector2(x + 116.0, by + 28.0), str(w.get("name", "?")),
-                HORIZONTAL_ALIGNMENT_LEFT, 150, 17,
+                HORIZONTAL_ALIGNMENT_LEFT, 130, 17,
                 Color(ac.r, ac.g, ac.b, 1.0 if active else 0.72))
-        _ui_chip(Rect2(x + 116.0, by + 36.0, 74.0, 18.0), rc, rar,
-                Color(rc.r, rc.g, rc.b, 0.95 if active else 0.55), 10)
+        # v24：稀有度与元素改同一行并排，原来元素 chip 压在 DPS 上、mini 顶着稀有度 chip
+        _ui_chip(Rect2(x + 116.0, by + 32.0, 70.0, 16.0), rc, rar,
+                Color(rc.r, rc.g, rc.b, 0.95 if active else 0.55), 9)
         if active:
-            draw_string(font, Vector2(x + 204.0, by + 16.0), "使用中",
-                    HORIZONTAL_ALIGNMENT_RIGHT, 68, 10, Color(0.94, 0.88, 0.62, 0.9))
+            draw_string(font, Vector2(x + 218.0, by + 14.0), "使用中",
+                    HORIZONTAL_ALIGNMENT_RIGHT, 54, 9, Color(0.94, 0.88, 0.62, 0.9))
 
-        # 局部面板：伤害 / 射速 / DPS / 元素
+        # 局部面板：伤害 / 射速 / DPS
         var mini := "伤 %.0f　速 %.1f/s" % [float(w.get("dmg", 0.0)), 1.0 / maxf(0.01, float(w.get("rate", 1.0)))]
-        draw_string(font, Vector2(x + 116.0, by + 58.0), mini,
+        draw_string(font, Vector2(x + 116.0, by + 62.0), mini,
                 HORIZONTAL_ALIGNMENT_LEFT, 130, 11,
                 Color(0.72, 0.78, 0.92, 0.82 if active else 0.40))
         var dps := int(GameData.weapon_dps(wid))
-        draw_string(font, Vector2(x + 116.0, by + 74.0), "DPS %d" % dps,
+        draw_string(font, Vector2(x + 116.0, by + 78.0), "DPS %d" % dps,
                 HORIZONTAL_ALIGNMENT_LEFT, 80, 12,
                 Color(0.80, 0.86, 0.98, 0.92 if active else 0.42))
         var el := str(w.get("element", ""))
         if el != "":
             var ec := GameArt.element_color(el)
-            _ui_chip(Rect2(x + 194.0, by + 62.0, 78.0, 18.0), ec, GameArt.element_name(el),
-                    Color(ec.r, ec.g, ec.b, 0.95 if active else 0.45), 10)
+            _ui_chip(Rect2(x + 194.0, by + 32.0, 78.0, 16.0), ec, GameArt.element_name(el),
+                    Color(ec.r, ec.g, ec.b, 0.95 if active else 0.45), 9)
         else:
-            _ui_chip(Rect2(x + 194.0, by + 62.0, 78.0, 18.0), Color(0.42, 0.46, 0.56), "物理",
-                    Color(0.62, 0.66, 0.76, 0.70 if active else 0.36), 10)
+            _ui_chip(Rect2(x + 194.0, by + 32.0, 78.0, 16.0), Color(0.42, 0.46, 0.56), "物理",
+                    Color(0.62, 0.66, 0.76, 0.70 if active else 0.36), 9)
 
     # 金币
     draw_circle(Vector2(648, by + 30.0), 9.0, Color(0.14, 0.11, 0.06))
@@ -286,7 +287,7 @@ func _draw_bottom() -> void:
 
     _draw_skill_icon(1150.0, by + 40.0)
 
-    draw_string(font, Vector2(34, 712.0), "WASD 移动 · 鼠标瞄准 · 左键/J 射击 · 右键/K 技能 · 空格 冲刺 · Q 换枪 · E 交互 · ESC 暂停",
+    draw_string(font, Vector2(34, 712.0), "WASD 移动 · 左键/J 射击 · 右键/K 技能 · 空格 冲刺 · Q 换枪 · E 交互 · TAB 面板 · F11 全屏 · ESC 暂停",
             HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.44, 0.48, 0.58))
 
 
@@ -303,15 +304,7 @@ func _draw_top() -> void:
     draw_string(font, Vector2(0, 34), title,
             HORIZONTAL_ALIGNMENT_CENTER, GameConfig.VIEW_W, 19, Color(0.88, 0.92, 1.0))
 
-    # v14：楼层词缀条，贴在血条面板下沿，一眼知道这层为什么不对劲
-    if not game.floor_mod.is_empty():
-        var mc: Color = game.floor_mod.get("color", Color.WHITE)
-        var mtx := "%s　%s" % [mod_name, str(game.floor_mod.get("desc", ""))]
-        var mw: float = font.get_string_size(mtx, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
-        draw_rect(Rect2(14, 100, mw + 26, 21), Color(0.03, 0.04, 0.06, 0.70))
-        draw_rect(Rect2(14, 100, 3, 21), Color(mc.r, mc.g, mc.b, 0.92))
-        draw_string(font, Vector2(24, 115), mtx, HORIZONTAL_ALIGNMENT_LEFT, -1, 11,
-                Color(mc.r, mc.g, mc.b, 0.95))
+    # v23 打磨：楼层词缀与本层悬赏合成一张“本层状态卡”（结尾统一绘制）
 
     var boss = get_tree().get_first_node_in_group("boss")
     if boss != null and is_instance_valid(boss):
@@ -344,6 +337,106 @@ func _draw_top() -> void:
         var ea: float = 0.55 + 0.45 * sin(game.fx_time * 6.0)
         draw_string(font, Vector2(920, 56), "怪群激怒 ×%.2f" % (1.0 + game.enrage * 0.5),
                 HORIZONTAL_ALIGNMENT_RIGHT, 320, 13, Color(1.0, 0.45, 0.42, ea))
+
+    _draw_floor_card()
+
+
+## v23 打磨：楼层词缀 + 本层悬赏合成一张“本层状态卡”。
+## 之前是两块各自撑宽的浮块上下叠着，右端参差、间距也不统一，看着碎
+func _draw_floor_card() -> void:
+    if game.state == "menu" or game.dungeon == null:
+        return
+    if not game.dungeon.rooms.has(game.current_cell):
+        return
+    var rows: Array = []
+
+    if not game.floor_mod.is_empty():
+        var mc: Color = game.floor_mod.get("color", Color.WHITE)
+        rows.append({
+            "main": "%s　%s" % [str(game.floor_mod.get("name", "")),
+                    str(game.floor_mod.get("desc", ""))],
+            "color": mc,
+            "tail": "",
+            "tail_color": mc,
+            "frac": -1.0,
+        })
+
+    # 首领房里清房不计悬赏进度，这一行干脆不摆，免得“0/12”看着像卡死
+    var in_boss := str(game.dungeon.rooms[game.current_cell]["type"]) == "boss"
+    if not game.bounty.is_empty() and not in_boss:
+        var b: Dictionary = game.bounty
+        var bc: Color = b.get("color", Color.WHITE)
+        var tail := ""
+        var tc := bc
+        if game.bounty_done:
+            tail = "已完成"
+            tc = Color(0.55, 0.95, 0.62)
+        elif game.bounty_failed:
+            # 失败不再用暗红：楼层词缀“死寂”本身就是暗红，两个红挤在一起分不清
+            tail = "失败"
+            tc = Color(0.60, 0.62, 0.70)
+            bc = Color(0.44, 0.46, 0.54)
+        var target: int = maxi(1, int(b.get("target", 1)))
+        var val: int = mini(game.bounty_val, target)
+        var reward := "+%d 金币" % int(b.get("gold", 0))
+        if int(b.get("soul", 0)) > 0:
+            reward += " +%d 魂火" % int(b.get("soul", 0))
+        rows.append({
+            "main": "悬赏　%s　%d/%d　%s" % [str(b.get("name", "")), val, target, reward],
+            "color": bc,
+            "tail": tail,
+            "tail_color": tc,
+            "frac": -1.0 if (game.bounty_done or game.bounty_failed)
+                    else float(val) / float(target),
+        })
+
+    # v28：签完契约，代价就写在这一层身上；不显示的话玩家只能靠“怎么怪变硬了”猜
+    if not game.floor_pacts.is_empty():
+        rows.append({
+            "main": "契约　%s" % "　".join(game.floor_pacts),
+            "color": Color(0.76, 0.70, 0.98),
+            "tail": "",
+            "tail_color": Color(0.76, 0.70, 0.98),
+            "frac": -1.0,
+        })
+
+    if rows.is_empty():
+        return
+
+    var w := 0.0
+    for r in rows:
+        var mw: float = font.get_string_size(str(r["main"]),
+                HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+        if str(r["tail"]) != "":
+            mw += font.get_string_size(str(r["tail"]),
+                    HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 12.0
+        w = maxf(w, mw)
+    var pw: float = w + 34.0
+    var ph: float = 21.0 * float(rows.size()) + float(rows.size() - 1)
+    draw_rect(Rect2(14, 100, pw, ph), Color(0.03, 0.04, 0.06, 0.72))
+
+    for i in rows.size():
+        var r: Dictionary = rows[i]
+        var y: float = 100.0 + 21.0 * float(i) + float(i)
+        var c: Color = r["color"]
+        var txt: String = str(r["main"])
+        draw_rect(Rect2(14, y, 3, 21), Color(c.r, c.g, c.b, 0.92))
+        draw_string(font, Vector2(24, y + 14), txt,
+                HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(c.r, c.g, c.b, 0.95))
+        var tail: String = str(r["tail"])
+        if tail != "":
+            var mw2: float = font.get_string_size(txt,
+                    HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+            var tc2: Color = r["tail_color"]
+            draw_string(font, Vector2(24 + mw2 + 10, y + 14), tail,
+                    HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(tc2.r, tc2.g, tc2.b, 0.95))
+        var frac: float = float(r["frac"])
+        if frac >= 0.0:
+            # 进度亮条：2.6px 才在 11px 字下面看得见（原来 2px 几乎糊成一团）
+            draw_rect(Rect2(16, y + 18.0, (pw - 6.0) * clampf(frac, 0.0, 1.0), 2.6),
+                    Color(c.r, c.g, c.b, 0.86))
+        if i < rows.size() - 1:
+            draw_rect(Rect2(18, y + 21.0, pw - 8.0, 1.0), Color(1, 1, 1, 0.05))
 
 
 func _draw_skill_icon(cx: float, cy: float) -> void:
@@ -412,6 +505,9 @@ func _room_type_name(t: String) -> String:
             return "陷阱房"
         "rest":
             return "休息房"
+        # v23 打磨：v21 加了契约房却漏了这块映射，进契约房顶上一直写着“普通房”
+        "pact":
+            return "契约房"
     return "普通房"
 
 
@@ -483,6 +579,11 @@ func _draw_menu() -> void:
 
     draw_string(font, Vector2(0, 668), "点击角色卡开始　·　数字键 1 - 4 直接开始",
             HORIZONTAL_ALIGNMENT_CENTER, GameConfig.VIEW_W, 15, Color(0.70, 0.76, 0.90))
+    # v24：窗口默认放大到 1600×900，键位说明放右上角一行小字
+    # （原本想放底部中间，结果正好压在“魂火祭坛”按钮上，1600×900 截图上露了馅）
+    # v25：按钮本身已经写着 U，这里只留两个没别处提示的键
+    draw_string(font, Vector2(0, 24), "F11 全屏　·　M 静音",
+            HORIZONTAL_ALIGNMENT_RIGHT, GameConfig.VIEW_W - 18.0, 11, Color(0.36, 0.40, 0.50))
     if game.state == "menu":
         _draw_meta_button()
 
@@ -843,7 +944,9 @@ func _draw_upgrade() -> void:
 
 func _draw_pause() -> void:
     draw_rect(Rect2(0, 0, GameConfig.VIEW_W, GameConfig.VIEW_H), Color(0, 0, 0, 0.70))
-    var panel := Rect2(430, 226, 420, 260)
+    # v25：面板加高 26px，底部那行从氛围句换成“这局打到哪了”，暂停时不用靠猜
+    # v26：再加两行本层词缀 / 本层悬赏——左上那张卡被遮罩压着，暂停时看不到
+    var panel := Rect2(430, 226, 420, 368)
     _ui_panel(panel, Color(0.62, 0.58, 0.42), Color(0.045, 0.055, 0.075, 0.98), 10.0)
     draw_line(Vector2(panel.position.x + 10.0, panel.position.y + 2.0),
             Vector2(panel.end.x - 10.0, panel.position.y + 2.0), Color(1.0, 0.84, 0.46, 0.55), 2.0)
@@ -866,15 +969,61 @@ func _draw_pause() -> void:
                 HORIZONTAL_ALIGNMENT_LEFT, -1, 16, row[2])
         ry += 44.0
 
-    draw_string(font, Vector2(panel.position.x, panel.end.y - 18.0), "深渊会等你准备好",
-            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 11, Color(0.48, 0.50, 0.58))
+    draw_line(Vector2(panel.position.x + 40.0, panel.position.y + 220.0),
+            Vector2(panel.end.x - 40.0, panel.position.y + 220.0), Color(1, 1, 1, 0.10), 1.0)
+
+    # 本层词缀与本层悬赏：这两条只在 HUD 左上角有，暂停时被遮罩压住
+    var pmod_name := str(game.floor_mod.get("name", "—"))
+    var pmod_desc := str(game.floor_mod.get("desc", ""))
+    var pmod_col: Color = game.floor_mod.get("color", Color(0.62, 0.72, 0.92))
+    draw_string(font, Vector2(panel.position.x, panel.position.y + 244.0),
+            "本层　%s　%s" % [pmod_name, pmod_desc],
+            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 11,
+            Color(pmod_col.r, pmod_col.g, pmod_col.b, 0.88))
+
+    var pbtxt := "悬赏　—"
+    var pbcol := Color(0.56, 0.60, 0.72)
+    if not game.bounty.is_empty():
+        var pb: Dictionary = game.bounty
+        var ptgt: int = maxi(1, int(pb.get("target", 1)))
+        pbtxt = "悬赏　%s　%d/%d" % [str(pb.get("name", "")),
+                mini(game.bounty_val, ptgt), ptgt]
+        pbcol = pb.get("color", pbcol)
+        if game.bounty_done:
+            pbtxt += "　已完成"
+            pbcol = Color(0.55, 0.95, 0.62)
+        elif game.bounty_failed:
+            pbtxt += "　失败"
+            pbcol = Color(0.60, 0.62, 0.70)
+    draw_string(font, Vector2(panel.position.x, panel.position.y + 262.0), pbtxt,
+            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 11, pbcol)
+
+    draw_line(Vector2(panel.position.x + 40.0, panel.position.y + 300.0),
+            Vector2(panel.end.x - 40.0, panel.position.y + 300.0), Color(1, 1, 1, 0.10), 1.0)
+
+    # v29：状态卡第三行的契约，在暂停页也要对得上，不然签完只能回游戏里看
+    var ppact := "契约　未签"
+    var ppcol := Color(0.50, 0.54, 0.64)
+    if not game.floor_pacts.is_empty():
+        ppact = "契约　%s" % "　".join(game.floor_pacts)
+        ppcol = Color(0.76, 0.70, 0.98)
+    draw_string(font, Vector2(panel.position.x, panel.position.y + 280.0), ppact,
+            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 11, ppcol)
+
+    var pstat := "第 %d 层　·　击杀 %d　·　金币 %d　·　魂火 约 +%d" % [
+            game.floor_index, game.kills, game.gold,
+            GameData.soul_reward(game.kills, game.floor_index, str(game.run_grade()["grade"]))]
+    draw_string(font, Vector2(panel.position.x, panel.position.y + 324.0), pstat,
+            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 12, Color(0.70, 0.74, 0.86))
+    draw_string(font, Vector2(panel.position.x, panel.position.y + 344.0), "深渊会等你准备好",
+            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 10, Color(0.42, 0.44, 0.52))
 
 
 func _draw_result() -> void:
     draw_rect(Rect2(0, 0, GameConfig.VIEW_W, GameConfig.VIEW_H), Color(0, 0, 0, 0.82))
     var win: bool = game.state == "win"
     var accent: Color = Color(0.52, 0.92, 0.64) if win else Color(0.96, 0.42, 0.42)
-    var panel := Rect2(330, 132, 620, 448)
+    var panel := Rect2(330, 120, 620, 520)
     _ui_panel(panel, accent, Color(0.042, 0.052, 0.072, 0.98), 12.0)
     draw_line(Vector2(panel.position.x + 12.0, panel.position.y + 2.0),
             Vector2(panel.end.x - 12.0, panel.position.y + 2.0),
@@ -930,15 +1079,53 @@ func _draw_result() -> void:
 
     # v18：本局魂火结算
     if game.last_soul_gain > 0:
-        draw_string(font, Vector2(panel.position.x, panel.position.y + 398.0),
+        draw_string(font, Vector2(panel.position.x, panel.position.y + 396.0),
                 "魂火 +%d　·　共 %d" % [game.last_soul_gain, game.soul],
                 HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 14, Color(0.80, 0.70, 1.0))
 
+    # v20：悬赏战果
+    if game.bounty_count > 0:
+        var btxt := "悬赏完成 %d 条　+%d 魂火" % [game.bounty_count, game.bounty_soul]
+        if game.bounty_soul <= 0:
+            btxt = "悬赏完成 %d 条" % game.bounty_count
+        draw_string(font, Vector2(panel.position.x, panel.position.y + 418.0), btxt,
+                HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 13, Color(0.62, 0.90, 0.74))
+
+    # v27：这局签过什么契约、走过哪些词缀，结算时一并回看
+    var pact_txt := "契约　未签"
+    var pact_col := Color(0.50, 0.54, 0.64)
+    if not game.run_pacts.is_empty():
+        var parts: Array = []
+        for k in ["血", "铁", "风"]:
+            var n := 0
+            for x in game.run_pacts:
+                if str(x) == k:
+                    n += 1
+            if n == 1:
+                parts.append(k)
+            elif n > 1:
+                parts.append("%s×%d" % [k, n])
+        pact_txt = "契约　%s" % "　".join(parts)
+        pact_col = Color(0.90, 0.60, 0.64)
+    draw_string(font, Vector2(panel.position.x, panel.position.y + 442.0), pact_txt,
+            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 12, pact_col)
+
+    if not game.run_mods.is_empty():
+        var mlist: Array = game.run_mods
+        var mmore := false
+        if mlist.size() > 5:
+            mlist = mlist.slice(mlist.size() - 5)
+            mmore = true
+        var mpre := "…　" if mmore else ""
+        var mods_txt := "本局词缀　%s%s" % [mpre, "　/　".join(mlist)]
+        draw_string(font, Vector2(panel.position.x, panel.position.y + 464.0), mods_txt,
+                HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 11, Color(0.62, 0.72, 0.86))
+
     if win:
-        draw_string(font, Vector2(panel.position.x, panel.position.y + 420.0), "按 N 继续深入 · 无尽深层",
+        draw_string(font, Vector2(panel.position.x, panel.position.y + 488.0), "按 N 继续深入 · 无尽深层",
                 HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 15, Color(0.95, 0.80, 0.42))
-    draw_string(font, Vector2(panel.position.x, panel.position.y + 440.0), "按 R 或 ESC 返回标题",
-            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 14, Color(0.70, 0.76, 0.88))
+    draw_string(font, Vector2(panel.position.x, panel.position.y + 512.0), "按 R 用同一角色再来一局 · ESC 返回标题",
+            HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, 13, Color(0.70, 0.76, 0.88))
 
 
 func _draw_fade() -> void:

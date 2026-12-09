@@ -258,14 +258,14 @@ func _ready() -> void:
         if ai.size() == 3:
             game.gold = 300
             game.player.hp = game.player.max_hp
-            var maxhp0: float = game.player.max_hp
+            var maxhp21: float = game.player.max_hp
             var dmg0: float = game.player.dmg_mult
             game.player.global_position = ai[0]["pos"]
             game._check_items(0.1)
             game._do_interact()
             await get_tree().process_frame
             _ok(bool(ai[0]["taken"]), "血祭成交")
-            _ok(game.player.max_hp < maxhp0, "血祭扣上限 %.0f → %.0f" % [maxhp0, game.player.max_hp])
+            _ok(game.player.max_hp < maxhp21, "血祭扣上限 %.0f → %.0f" % [maxhp21, game.player.max_hp])
             _ok(game.player.dmg_mult > dmg0, "血祭换伤害 ×%.2f" % game.player.dmg_mult)
             var gold0: int = game.gold
             var ups0: int = game.player.upgrades.size()
@@ -389,6 +389,13 @@ func _ready() -> void:
         game._hitstop_until = 0
         game._slow_until = 0
         Engine.time_scale = 1.0
+        # 结盾者一圈最多套 3 个名额：房里其他怪若更近会把名额占满，
+        # 直接把 230 半径内的旁观者挪走，这条断言才不是运气题
+        for e in get_tree().get_nodes_in_group("enemy"):
+            if not is_instance_valid(e) or e == warden or e == slime2:
+                continue
+            if e.position.distance_to(warden.position) <= 240.0:
+                e.position = warden.position + Vector2(540.0, 380.0)
         # 同伴被走位推开会让“230 范围内有同伴”变成运气题：直接摆到结盾者身边
         slime2.position = warden.position + Vector2(40.0, 0.0)
         slime2.shield = 0.0
@@ -397,18 +404,20 @@ func _ready() -> void:
         await get_tree().physics_frame
         await get_tree().physics_frame
         _ok(float(slime2.shield) > 0.0, "结盾者给同伴套盾：%.0f" % float(slime2.shield))
-        var hp0: float = float(slime2.hp)
+        var hp21: float = float(slime2.hp)
         slime2.take_damage(10.0)
-        _ok(absf(float(slime2.hp) - hp0) < 0.01, "护盾先抵伤害")
+        _ok(absf(float(slime2.hp) - hp21) < 0.01, "护盾先抵伤害")
     else:
         _ok(false, "结盾者/同伴未生成")
 
     if hexer != null:
+        # 减速波按距离判定：玩家站得远就是空放，直接贴到咒缚者身边 90px
+        game.player.global_position = hexer.position + Vector2(90.0, 0.0)
         hexer.hex_charge = 0.02
         hexer.hex_r = 340.0
-        for i in 4:
+        for i in 6:
             await get_tree().physics_frame
-        _ok(game.player.slow_timer > 0.0, "咒缚者减速波命中")
+        _ok(game.player.slow_timer > 0.0, "咒缚者减速波命中（slow=%.2f）" % game.player.slow_timer)
     else:
         _ok(false, "咒缚者未生成")
 
@@ -893,13 +902,13 @@ func _ready() -> void:
             rt = e
     if rt != null:
         rt.hp = rt.max_hp
-        var rt_hp0: float = rt.hp
+        var rt_hp21: float = rt.hp
         rt.apply_element("ice", 40.0, {})
         var reac0: int = game.reactions
         rt.apply_element("fire", 40.0, {})
         await get_tree().physics_frame
         _ok(game.reactions > reac0, "火冰触发元素反应，累计 %d 次" % game.reactions)
-        _ok(rt.hp < rt_hp0 - 40.0, "融化额外扣血 %.0f → %.0f" % [rt_hp0, rt.hp])
+        _ok(rt.hp < rt_hp21 - 40.0, "融化额外扣血 %.0f → %.0f" % [rt_hp21, rt.hp])
         # 冰电超导：再挂冰，然后电
         rt.hp = rt.max_hp
         rt.react_cd = 0.0
@@ -986,11 +995,11 @@ func _ready() -> void:
 
     if game.player != null:
         game.player.dodge_buff_t = 0.0
-        var pdm0: float = game.player.dm()
+        var pdm21: float = game.player.dm()
         game.perfect_dodge()
         _ok(game.player.dodge_buff_t > 2.5, "完美闪避给 3 秒增伤窗口")
-        _ok(game.player.dm() > pdm0 * 1.2,
-                "增伤期间伤害乘子 %.2f → %.2f" % [pdm0, game.player.dm()])
+        _ok(game.player.dm() > pdm21 * 1.2,
+                "增伤期间伤害乘子 %.2f → %.2f" % [pdm21, game.player.dm()])
         Engine.time_scale = 1.0
     else:
         _ok(false, "完美闪避增伤测试缺少玩家")
@@ -1105,9 +1114,9 @@ func _ready() -> void:
     sh_en.player = game.player
     sh_en.setup("slime", false)
     sh_en.shield = 40.0
-    var hp0: float = sh_en.hp
+    var hp21: float = sh_en.hp
     sh_en.take_damage(30.0)
-    _ok(sh_en.hp == hp0 and sh_en.shield < 40.0, "结盾：伤害先扣盾，血量不掉")
+    _ok(sh_en.hp == hp21 and sh_en.shield < 40.0, "结盾：伤害先扣盾，血量不掉")
 
     # 武器淬炼：扣钱 + 叠层 + 附元素，封顶 3 层
     var plr = game.player
@@ -1215,6 +1224,314 @@ func _ready() -> void:
             "武器不自动吸：仍要玩家按 E 决定换不换枪")
     if is_instance_valid(ap_w):
         ap_w.queue_free()
+
+    # ---------- v20：局内悬赏 ----------
+    var d20 = load("res://scripts/data.gd")
+    _ok(d20.BOUNTIES.size() >= 4, "悬赏池 %d 条，每层随机挂一条" % d20.BOUNTIES.size())
+    _ok(not game.bounty.is_empty() and game.bounty.has("kind"),
+            "开局就挂着悬赏：%s" % str(game.bounty.get("name", "")))
+
+    # 收割：满 18 杀当场结算金币
+    game.bounty = d20.BOUNTIES[0]
+    game.bounty_val = 0
+    game.bounty_done = false
+    game.bounty_failed = false
+    var gold20: int = game.gold
+    var tgt20: int = int(game.bounty.get("target", 1))
+    game.bounty_add("kill", tgt20 - 1)
+    _ok(not game.bounty_done, "%d/%d 还没算完成" % [tgt20 - 1, tgt20])
+    game.bounty_add("kill", 1)
+    _ok(game.bounty_done and game.gold == gold20 + 45,
+            "收割达标：金币 +45（%d → %d）" % [gold20, game.gold])
+
+    # 无关行为不计数
+    game.bounty = d20.BOUNTIES[1]
+    game.bounty_val = 0
+    game.bounty_done = false
+    game.bounty_failed = false
+    game.bounty_add("kill", 5)
+    _ok(game.bounty_val == 0, "悬赏是「拆家」时，杀怪不计数（%d）" % game.bounty_val)
+    game.bounty_add("barrel", 2)
+    _ok(game.bounty_done, "炸掉 2 个容器完成拆家")
+
+    # 无伤：清 2 房算完成，掉一次血就判负
+    game.bounty = d20.BOUNTIES[2]
+    game.bounty_val = 0
+    game.bounty_done = false
+    game.bounty_failed = false
+    game.bounty_add("room", 2)
+    _ok(game.bounty_done and game.bounty_soul >= 6,
+            "无伤悬赏清 2 房完成，魂火 +6（累计 %d）" % game.bounty_soul)
+    game.bounty = d20.BOUNTIES[2]
+    game.bounty_val = 0
+    game.bounty_done = false
+    game.bounty_failed = false
+    game.on_player_damaged()
+    _ok(game.bounty_failed, "无伤悬赏：掉一次血当场判负")
+
+    # 极速：过 75 秒判超时
+    game.bounty = d20.BOUNTIES[3]
+    game.bounty_val = 0
+    game.bounty_done = false
+    game.bounty_failed = false
+    game.floor_time = 90.0
+    game.bounty_add("room", 1)
+    _ok(game.bounty_failed, "极速悬赏：90 秒后清房判超时")
+
+    # 换层重抽，进度归零
+    game._start_floor(3, true)
+    await get_tree().process_frame
+    _ok(game.bounty_val == 0 and not game.bounty_done and not game.bounty.is_empty(),
+            "换层后悬赏重抽、进度归零：%s" % str(game.bounty.get("name", "")))
+
+    # 首领层不抽“限时 / 无伤”：这两条在 boss 战里几乎必失败
+    var has_boss := false
+    for c in game.dungeon.rooms.keys():
+        if str(game.dungeon.rooms[c]["type"]) == "boss":
+            has_boss = true
+            break
+    _ok(has_boss, "第 3 层含首领房（做悬赏过滤的前提）")
+    var bad20 := 0
+    for i in 30:
+        game._roll_bounty()
+        var bid := str(game.bounty.get("id", ""))
+        if bid == "speedrun" or bid == "flawless":
+            bad20 += 1
+    _ok(bad20 == 0, "首领层连抽 30 次不出限时 / 无伤悬赏（越界 %d 次）" % bad20)
+
+    # 悬赏魂火并入局末结算
+    game._soul_banked = false
+    game.last_soul_gain = 0
+    game.bounty_soul = 6
+    game._bank_soul()
+    _ok(game.last_soul_gain >= 6, "魂火结算已并入悬赏（last_soul_gain=%d）" % game.last_soul_gain)
+
+    # 结算页 R 直接重开
+    game.state = "dead"
+    game.restart_run()
+    await get_tree().process_frame
+    _ok(game.state == "playing" and game.kills == 0 and game.bounty_soul == 0,
+            "结算页 R 用同一角色重开，局内数据归零")
+
+    # ---------- v21：契约房 ----------
+    var d21 = load("res://scripts/data.gd")
+    _ok(d21.PACTS.size() == 3, "契约池 %d 档：血 / 铁 / 风" % d21.PACTS.size())
+
+    # 第 1 层不出契约房（给新玩家留一刻安稳）
+    var dg1 = load("res://scripts/dungeon.gd").new()
+    var l1_bad := 0
+    for i in 25:
+        dg1.generate(1)
+        for c in dg1.rooms.keys():
+            if str(dg1.rooms[c]["type"]) == "pact":
+                l1_bad += 1
+                break
+    _ok(l1_bad == 0, "第 1 层 25 次生成都不出契约房（越界 %d 次）" % l1_bad)
+
+    # 第 2 层能出，且房间里是“三碑、不刷怪、进门安全”
+    var dg2 = load("res://scripts/dungeon.gd").new()
+    var proom: Dictionary = {}
+    for i in 30:
+        dg2.generate(2)
+        for c in dg2.rooms.keys():
+            if str(dg2.rooms[c]["type"]) == "pact":
+                proom = dg2.rooms[c]
+                break
+        if not proom.is_empty():
+            break
+    _ok(not proom.is_empty(), "第 2 层 30 次生成里出现了契约房")
+    if proom.is_empty():
+        proom = dg2._make_room(Vector2i(9, 9), "pact")
+    var pitems: Array = proom.get("items", [])
+    var pspawns: Array = proom.get("spawns", [])
+    _ok(pitems.size() == 3 and pspawns.is_empty() and bool(proom.get("cleared", false)),
+            "契约房：%d 块碑 / 不刷怪 / 进门即安全" % pitems.size())
+
+    # 血契：扣 40% 现有生命，换一条永久伤害线
+    var it_b: Dictionary = {}
+    for it in pitems:
+        if str(it["kind"]) == "pact_blood":
+            it_b = it
+    var zc_hp: float = float(game.player.max_hp)
+    game.player.hp = zc_hp
+    var zc_dm: float = game.player.dmg_mult
+    game._use_item(proom, it_b)
+    _ok(bool(it_b.get("taken", false)) and absf(game.player.hp - zc_hp * 0.60) < 1.0
+            and absf(game.player.dmg_mult - zc_dm * 1.25) < 0.001,
+            "血契：生命 %d → %d，伤害 ×1.25" % [int(zc_hp), int(game.player.hp)])
+
+    # 血太少时石头不认，一分血都不扣
+    var it_b2 := {"kind": "pact_blood", "pos": Vector2.ZERO, "taken": false}
+    game.player.hp = float(game.player.max_hp) * 0.20
+    var zc_dm2: float = game.player.dmg_mult
+    game._use_item(proom, it_b2)
+    _ok(not bool(it_b2.get("taken", false)) and absf(game.player.dmg_mult - zc_dm2) < 0.001,
+            "血契：血不足 25% 时被拒，伤害不变")
+
+    # 铁契：钱立刻到手，本层余下房间敌人变硬
+    var it_i := {"kind": "pact_iron", "pos": Vector2.ZERO, "taken": false}
+    var zc_g: int = game.gold
+    game.floor_mod = {"enemy_hp": 1.0, "enemy_dmg": 1.0, "enemy_speed": 1.0}
+    game._use_item(proom, it_i)
+    _ok(game.gold == zc_g + 95 and absf(float(game.floor_mod["enemy_hp"]) - 1.40) < 0.001
+            and absf(float(game.floor_mod["enemy_dmg"]) - 1.12) < 0.001,
+            "铁契：+95 金币，敌人血量 ×1.40 / 伤害 ×1.12")
+
+    # 风契：自己和怪一起加速，永久属性留在身上
+    var it_w := {"kind": "pact_wind", "pos": Vector2.ZERO, "taken": false}
+    var zc_sp: float = game.player.speed
+    var zc_pr: float = game.player.pact_rate
+    game.floor_mod = {"enemy_speed": 1.0}
+    game._use_item(proom, it_w)
+    _ok(absf(game.player.speed - zc_sp * 1.08) < 0.01
+            and absf(game.player.pact_rate - zc_pr * 1.06) < 0.001
+            and absf(float(game.floor_mod["enemy_speed"]) - 1.28) < 0.001,
+            "风契：移速 ×1.08 / 射速 ×1.06，敌人移速 ×1.28")
+
+    # 契约改的是副本，不能污染 GameData 里的楼层词缀常量
+    var frozen_mod: float = float(d21.FLOOR_MODS[0].get("enemy_hp", 1.0))
+    _ok(absf(frozen_mod - 1.0) < 0.001, "楼层词缀常量未被契约改写（enemy_hp=%.2f）" % frozen_mod)
+
+    # v23 打磨：铁契加成改成加法。叠一条「血月」应该是 1.22 + 0.40，而不是 1.22 × 1.40
+    var v23_mod: Dictionary = {"enemy_hp": 1.0, "enemy_dmg": 1.22}
+    game.floor_mod = v23_mod
+    var v23_it := {"kind": "pact_iron", "pos": Vector2.ZERO, "taken": false}
+    game._use_item(proom, v23_it)
+    _ok(absf(float(game.floor_mod["enemy_hp"]) - 1.40) < 0.001
+            and absf(float(game.floor_mod["enemy_dmg"]) - 1.34) < 0.001,
+            "铁契叠「血月」是加法：血量 1.40、伤害 1.34（乘法会写成 1.37）")
+
+    # ---------- v22：首领场地 ----------
+    game._start_floor(1, false)
+    await get_tree().process_frame
+    var bz22: Array = game.dungeon.rooms[game.dungeon.boss_cell].get("zones", [])
+    _ok(bz22.size() == 1 and str(bz22[0]["kind"]) == "oil"
+            and str(bz22[0].get("state", "")) == "fire",
+            "巨像场地：1 块常燃熔岩池（%d 块）" % bz22.size())
+
+    game._start_floor(2, false)
+    await get_tree().process_frame
+    bz22 = game.dungeon.rooms[game.dungeon.boss_cell].get("zones", [])
+    _ok(bz22.size() == 2 and str(bz22[1]["kind"]) == "water"
+            and str(bz22[1].get("state", "")) == "charged",
+            "双子场地：2 块常驻导电水")
+
+    game._start_floor(3, false)
+    await get_tree().process_frame
+    bz22 = game.dungeon.rooms[game.dungeon.boss_cell].get("zones", [])
+    _ok(bz22.size() == 4 and str(bz22[0]["kind"]) == "bog",
+            "深渊场地：4 角毒沼")
+
+    # 真进一次首领房：地板要落到 Zones 层，而且熔岩是“已点燃”状态
+    game._start_floor(1, false)
+    await get_tree().process_frame
+    game._enter_room(game.dungeon.boss_cell, Vector2i.ZERO, false)
+    for i in 4:
+        await get_tree().process_frame
+    var zc22: int = game.zones_layer.get_child_count()
+    var z022 = game.zones_layer.get_child(0) if zc22 > 0 else null
+    _ok(zc22 >= 1 and z022 != null and float(z022.burning) > 0.0,
+            "首领房熔岩已挂到 Zones 层并处于燃烧（%d 块 / burning=%.0f）" % [
+                zc22, float(z022.burning) if z022 != null else 0.0])
+
+    # 首领免疫地形：熔岩池盖在 boss 身上也泡不动它
+    var boss22 = null
+    for e in get_tree().get_nodes_in_group("boss"):
+        if is_instance_valid(e):
+            boss22 = e
+            break
+    _ok(boss22 != null, "首领已入场")
+    if boss22 != null:
+        game.player.global_position = Vector2(200, 560)
+        var bhp22: float = float(boss22.hp)
+        game._spawn_zones({"zones": [{
+            "kind": "oil", "pos": boss22.position, "radius": 140.0, "state": "fire",
+        }]})
+        for i in 30:
+            await get_tree().physics_frame
+        _ok(absf(float(boss22.hp) - bhp22) < 0.5,
+                "首领免疫地形，熔岩泡不动它（%.0f → %.0f）" % [bhp22, float(boss22.hp)])
+
+    # ---------- v25：存档分流与设置持久化 ----------
+    var save25: String = game._save_path()
+    _ok(save25.ends_with("save_test.cfg"),
+            "headless 自测走独立存档，不写玩家真存档（%s）" % save25)
+    var was_music25: bool = game.music_on
+    game.music_on = false
+    game._save_prefs()
+    var cf25 := ConfigFile.new()
+    var load25 := cf25.load(save25)
+    _ok(load25 == OK and not bool(cf25.get_value("prefs", "music_on", true)),
+            "静音状态写进 [prefs] 并能读回")
+    game.music_on = was_music25
+    game._save_prefs()
+
+    # ---------- v26：战场痕迹 ----------
+    game.floor_marks.clear()
+    game.add_floor_mark(Vector2(400, 300), "blood")
+    game.add_floor_mark(Vector2(420, 320), "scorch")
+    _ok(game.floor_marks.size() == 2 and str(game.floor_marks[0]["kind"]) == "blood",
+            "战场痕迹：血迹与焦痕分别入列（%d 条）" % game.floor_marks.size())
+    for i in 60:
+        game.add_floor_mark(Vector2(400 + i, 300 + i), "blood")
+    _ok(game.floor_marks.size() == game.FLOOR_MARK_MAX,
+            "战场痕迹有上限 %d，不会一屋子堆到卡帧（%d 条）"
+            % [game.FLOOR_MARK_MAX, game.floor_marks.size()])
+    game.floor_marks.clear()
+    _ok(game.floor_marks.is_empty(), "换房清痕迹（入场清空后为空）")
+
+    # 多块地板重叠：取最限制的那块，别被后一块“提速”
+    game.player.slow_timer = 0.0
+    game.player.slow_mult = 1.0
+    game.player.zone_mult = 1.0
+    game.player.zone_frame = -1
+    game.player.zone_speed(0.55)
+    game.player.zone_speed(0.78)
+    _ok(absf(game.player.slow_mult - 0.55) < 0.001,
+            "冰面叠毒沼取最慢的那块（%.2f）" % game.player.slow_mult)
+    game.player.slow_timer = 0.0
+    game.player.slow_mult = 1.0
+    game.player.zone_frame = -1
+
+    # ---------- v27：结算页回顾 ----------
+    _ok(game.run_pacts.has("铁") and game.run_pacts.has("风"),
+            "签过的契约记进本局（%s）" % str(game.run_pacts))
+    _ok(game.run_mods.size() >= 2,
+            "走过的楼层词缀逐层记进本局（%d 条：%s）" % [
+                game.run_mods.size(), str(game.run_mods.slice(-3))])
+    _ok(game._arena_tip("熔岩池") != "" and game._arena_tip("导电水") != ""
+            and game._arena_tip("毒沼四角") != "",
+            "三套首领场地都有机制说明文案")
+
+    # ---------- v28：本层契约可见 + 深层场地扩展 ----------
+    game.floor_pacts = []
+    game._pact_iron({"pos": Vector2.ZERO, "taken": false})
+    _ok(game.floor_pacts.has("铁 +40% 敌血"),
+            "签铁契同时写进本层状态卡（%s）" % str(game.floor_pacts))
+    game.endless = true
+    game._start_floor(4, true)
+    await get_tree().process_frame
+    var bz28: Array = game.dungeon.rooms[game.dungeon.boss_cell].get("zones", [])
+    _ok(bz28.size() == 5,
+            "第 4 层首领房场地多一块（%d 块：四角毒沼 + 上方对称位）" % bz28.size())
+    _ok(bz28.size() > 0 and float(bz28[bz28.size() - 1]["pos"].y) < float(bz28[0]["pos"].y),
+            "扩展的那块在上半场，不压玩家进门那条线")
+    game.endless = false
+
+    # ---------- v29：二阶段场地扩张 ----------
+    game._start_floor(1, false)
+    await get_tree().process_frame
+    game._enter_room(game.dungeon.boss_cell, Vector2i.ZERO, false)
+    await get_tree().process_frame
+    await get_tree().process_frame
+    var z29 = null
+    if game.zones_layer.get_child_count() > 0:
+        z29 = game.zones_layer.get_child(0)
+    var r29: float = float(z29.radius) if z29 != null else 0.0
+    var g29: int = game._expand_arena_zones()
+    _ok(z29 != null and float(z29.radius) > r29 and float(z29.radius) <= 132.0,
+            "首领二阶段场地扩张：%.0f → %.0f（上限 132）" % [r29, float(z29.radius)])
+    _ok(g29 == 1, "扩到的是首领房挂的那块场地（%d 块）" % g29)
 
     game.back_to_menu()
     await get_tree().process_frame

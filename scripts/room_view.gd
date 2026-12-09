@@ -7,6 +7,8 @@ var game = null
 var t := 0.0
 var font: Font
 var motes: Array = []
+# v24：地板噪声的 RNG 复用。_draw_floor 每帧都会跑，之前每帧 new 一个 RNG 纯属白扔
+var _drng := RandomNumberGenerator.new()
 
 
 func _ready() -> void:
@@ -49,6 +51,7 @@ func _draw() -> void:
 
     draw_rect(Rect2(0, 0, GameConfig.VIEW_W, GameConfig.VIEW_H), GameConfig.C_BG)
     _draw_floor(r, str(data["type"]))
+    _draw_floor_marks()
     if str(data["type"]) == "vault":
         _draw_vault_decor(r)
     _draw_obstacles(data)
@@ -58,6 +61,33 @@ func _draw() -> void:
     _draw_items(data)
     _draw_portal(r, data)
     _draw_motes()
+
+
+## v26：战场痕迹。画在地板之上、障碍与实体之下，不挡角色的脚
+func _draw_floor_marks() -> void:
+    var marks: Array = game.floor_marks
+    if marks.is_empty():
+        return
+    var rng := _drng
+    for m in marks:
+        var p: Vector2 = m["pos"]
+        rng.seed = int(m["seed"]) * 97 + 13
+        if str(m["kind"]) == "blood":
+            # 一摊主血 + 一圈溅射。第一版 r16~20 的大圆落在蓝灰地板上像块泥，
+            # 第二版缩到 r4~6.5 又太弱看不见；这版主血 r7~10 带内芯，外圈 15px 内撒碎点
+            var bp := p + Vector2(rng.randf_range(-4.0, 4.0), rng.randf_range(-3.0, 3.0))
+            var br := rng.randf_range(7.0, 10.0)
+            draw_circle(bp, br, Color(0.46, 0.05, 0.07, 0.70))
+            draw_circle(bp, br * 0.58, Color(0.30, 0.02, 0.03, 0.66))
+            for i in 6:
+                var sp := p + Vector2(rng.randf_range(-16.0, 16.0), rng.randf_range(-12.0, 12.0))
+                draw_circle(sp, rng.randf_range(1.6, 3.6), Color(0.38, 0.04, 0.06, 0.58))
+        else:
+            # 焦痕：中心一块黑，四周碎一圈小黑点，别用整块圆
+            draw_circle(p, rng.randf_range(10.0, 13.0), Color(0.02, 0.02, 0.03, 0.46))
+            for i in 6:
+                var cp := p + Vector2(rng.randf_range(-19.0, 19.0), rng.randf_range(-14.0, 14.0))
+                draw_circle(cp, rng.randf_range(2.0, 5.0), Color(0.05, 0.04, 0.03, 0.32))
 
 
 ## 每层的底色偏一点：一层冷灰、二层青苔、三层紫、深层暗红
@@ -113,7 +143,7 @@ func _draw_floor(r: Rect2, type: String) -> void:
                             minf(step, r.end.y - (r.position.y + cy * step))), alt)
 
     # 大块明暗斑：打散 64px 平铺的重复感（按房间种子固定，不会闪）
-    var rng := RandomNumberGenerator.new()
+    var rng := _drng
     rng.seed = hash(game.current_cell) * 7919 + int(game.floor_index)
     for i in 9:
         var p := Vector2(
@@ -411,6 +441,20 @@ func _draw_items(data: Dictionary) -> void:
             draw_rect(Rect2(c.x - 42, c.y - 20, 84, 48), Color(0.22, 0.20, 0.26))
             draw_rect(Rect2(c.x - 42, c.y - 20, 84, 5), Color(0.45, 0.40, 0.42))
 
+    # v21 契约房：紫法阵铺地，三块碑立在阵眼上，进门就知道这里不卖货、只做交易
+    if str(data["type"]) == "pact":
+        var pc: Vector2 = GameConfig.ROOM_RECT.get_center()
+        var pp: float = 0.5 + 0.5 * sin(t * 1.4)
+        draw_circle(pc + Vector2(0, 20), 196.0, Color(0.30, 0.10, 0.38, 0.05 + 0.03 * pp))
+        var ang := -t * 0.18
+        draw_arc(pc + Vector2(0, 20), 152.0, ang, ang + TAU, 64,
+                Color(0.62, 0.34, 0.86, 0.18 + 0.08 * pp), 2.0, true)
+        for i in 18:
+            var a3: float = ang + TAU * float(i) / 18.0
+            var q1 := pc + Vector2(0, 20) + Vector2(cos(a3), sin(a3)) * 144.0
+            var q2 := pc + Vector2(0, 20) + Vector2(cos(a3), sin(a3)) * 159.0
+            draw_line(q1, q2, Color(0.70, 0.42, 0.92, 0.12 + 0.10 * pp), 2.0, true)
+
     for item in data["items"]:
         if item.get("taken", false):
             continue
@@ -423,8 +467,76 @@ func _draw_items(data: Dictionary) -> void:
             _draw_altar_offer(pos, kind)
         elif kind == "spring":
             _draw_spring(pos)
+        elif kind.begins_with("pact_"):
+            _draw_pact_stone(pos, kind)
         else:
             _draw_shop_slot(pos, item)
+
+
+## v21 契约碑：黑石方尖碑，碑面裂开的光按契约色走，头顶一枚对应符号
+func _draw_pact_stone(pos: Vector2, kind: String) -> void:
+    var pd := {}
+    for pa in GameData.PACTS:
+        if str(pa["kind"]) == kind:
+            pd = pa
+            break
+    var ic: Color = pd.get("color", Color(0.80, 0.80, 0.90))
+    var pulse: float = 0.5 + 0.5 * sin(t * 2.4 + float(kind.length()) * 1.7)
+    var bob: float = sin(t * 2.0 + float(kind.length())) * 2.0
+
+    var base := pos + Vector2(0, 8)
+    var ip := pos + Vector2(0, -40 + bob)
+    draw_circle(base, 36.0, Color(ic.r, ic.g, ic.b, 0.06 + 0.05 * pulse))
+
+    # 碑体：下宽上窄的黑石，内层亮面把轮廓立起来
+    var top := base + Vector2(0, -58)
+    draw_colored_polygon(PackedVector2Array([
+        base + Vector2(-21.0, 0.0), base + Vector2(21.0, 0.0),
+        top + Vector2(13.0, 0.0), top + Vector2(-13.0, 0.0),
+    ]), Color(0.08, 0.08, 0.11))
+    draw_colored_polygon(PackedVector2Array([
+        base + Vector2(-20.0, -3.0), base + Vector2(20.0, -3.0),
+        top + Vector2(12.5, 5.0), top + Vector2(-12.5, 5.0),
+    ]), Color(0.15, 0.14, 0.20))
+    draw_rect(Rect2(base.x - 26.0, base.y - 2.0, 52.0, 7.0), Color(0.24, 0.22, 0.28))
+    draw_rect(Rect2(base.x - 26.0, base.y - 2.0, 52.0, 2.0), Color(ic.r, ic.g, ic.b, 0.35))
+
+    # 碑面裂纹：三条自上而下的折线，亮度随呼吸抖动
+    for i in 3:
+        var sx: float = -7.0 + 7.0 * float(i)
+        var ln := PackedVector2Array([
+            top + Vector2(sx, 9.0), top + Vector2(sx + 5.0, 23.0),
+            top + Vector2(sx - 2.0, 38.0), top + Vector2(sx + 3.0, 49.0),
+        ])
+        draw_polyline(ln, Color(ic.r, ic.g, ic.b, 0.40 + 0.42 * pulse), 2.0, true)
+
+    # 碑顶符号
+    var sym := ip + Vector2(0, 8)
+    if kind == "pact_blood":
+        draw_circle(sym + Vector2(0, 2), 4.8, Color(ic.r, ic.g, ic.b, 0.92))
+        draw_colored_polygon(PackedVector2Array([
+            sym + Vector2(-4.0, 0.0), sym + Vector2(0, -8.5), sym + Vector2(4.0, 0.0),
+        ]), Color(ic.r, ic.g, ic.b, 0.92))
+    elif kind == "pact_iron":
+        draw_rect(Rect2(sym.x - 8.0, sym.y - 6.0, 16.0, 8.0), Color(ic.r, ic.g, ic.b, 0.92))
+        draw_rect(Rect2(sym.x - 5.0, sym.y + 3.0, 10.0, 4.0), Color(ic.r, ic.g, ic.b, 0.70))
+    else:
+        for i in 3:
+            var off: float = -5.0 + 5.0 * float(i)
+            draw_arc(sym + Vector2(0, off), 9.0, -2.4, -0.7, 12,
+                    Color(ic.r, ic.g, ic.b, 0.55 + 0.35 * pulse), 2.0, true)
+
+    if font != null:
+        var pname := str(pd.get("name", "契约"))
+        # v23 打磨：碑名降到 16 与祭坛货位对齐，两行代价/收益从 11 提到 12 并拉开行距，
+        # 之前 11px 两行挤在 17px 的行高里，远看就是一团红字
+        draw_string(font, Vector2(pos.x - 70, pos.y + 52), pname,
+                HORIZONTAL_ALIGNMENT_CENTER, 140, 16, Color(0.94, 0.92, 1.0))
+        # 代价与收益各占一行，碑距只有 190px，合成一行会互相压字
+        draw_string(font, Vector2(pos.x - 92, pos.y + 74), str(pd.get("cost", "")),
+                HORIZONTAL_ALIGNMENT_CENTER, 184, 12, Color(0.96, 0.56, 0.50, 0.92))
+        draw_string(font, Vector2(pos.x - 92, pos.y + 94), str(pd.get("gain", "")),
+                HORIZONTAL_ALIGNMENT_CENTER, 184, 12, Color(ic.r, ic.g, ic.b, 0.95))
 
 
 ## v13 休息房：一口冒着光的泉水，踩上去会想按 E

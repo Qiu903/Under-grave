@@ -475,6 +475,39 @@ const ENEMIES := {
 # 元素中文名：淬炼提示、结算统计都要用
 const ELEMENT_NAME := {"fire": "火", "ice": "冰", "shock": "电", "poison": "毒"}
 
+# v21 契约房：一把不刷怪的奇数房，三块契约石各自拿一个明确代价换一份收益。
+# 代价写成“扣现有生命 / 本层敌人变强”，收益写成“永久属性 / 现金”，
+# 这样每一签都是当下能感知、且能被测试断言的一次取舍。
+const PACTS := [
+    {
+        "id": "blood",
+        "kind": "pact_blood",
+        "name": "血契",
+        "cost": "-40% 现有生命",
+        "gain": "伤害 +25%",
+        "note": "血不足 25% 时石头不认",
+        "color": Color(0.95, 0.32, 0.36),
+    },
+    {
+        "id": "iron",
+        "kind": "pact_iron",
+        "name": "铁契",
+        "cost": "敌血 +40% / 伤害 +12%",
+        "gain": "+95 金币",
+        "note": "钱当场到手，本层余下房间变硬",
+        "color": Color(0.76, 0.78, 0.88),
+    },
+    {
+        "id": "wind",
+        "kind": "pact_wind",
+        "name": "风契",
+        "cost": "敌移速 +28%",
+        "gain": "移速 +8% / 射速 +6%",
+        "note": "本层敌人提速，永久属性归自己",
+        "color": Color(0.45, 0.86, 0.95),
+    },
+]
+
 # 精英词缀：同一只精英，这一局可能是冲锋手，也可能是移动堡垒
 const AFFIXES := {
     "swift": {"name": "迅捷", "color": Color(0.52, 0.96, 0.55)},
@@ -516,6 +549,52 @@ const META_PERKS := [
         "max": 3,
         "costs": [50, 120, 220],
         "color": Color(0.44, 0.86, 1.00),
+    },
+]
+
+# v20 局内悬赏：每层随机挂一条，完成给金币 / 魂火，换层重抽。
+# kind 决定埋点：kill=击杀数 · barrel=炸容器 · flawless=清房且不掉血 · speedrun=限时清房
+const BOUNTIES := [
+    {
+        "id": "slaughter",
+        "name": "收割",
+        "text": "击杀 12 只敌人",
+        "kind": "kill",
+        "target": 12,
+        "gold": 45,
+        "soul": 0,
+        "color": Color(0.96, 0.52, 0.36),
+    },
+    {
+        "id": "demolition",
+        "name": "拆家",
+        "text": "炸掉 2 个容器",
+        "kind": "barrel",
+        "target": 2,
+        "gold": 30,
+        "soul": 0,
+        "color": Color(1.00, 0.74, 0.34),
+    },
+    {
+        "id": "flawless",
+        "name": "无伤",
+        "text": "清 2 间房且本层不掉血",
+        "kind": "flawless",
+        "target": 2,
+        "gold": 40,
+        "soul": 6,
+        "color": Color(0.52, 0.92, 0.72),
+    },
+    {
+        "id": "speedrun",
+        "name": "极速",
+        "text": "75 秒内清 2 间房",
+        "kind": "speedrun",
+        "target": 2,
+        "limit": 75.0,
+        "gold": 35,
+        "soul": 4,
+        "color": Color(0.46, 0.80, 1.00),
     },
 ]
 
@@ -597,7 +676,7 @@ const FLOOR_MODS := [
     {"id": "swift", "name": "疾风", "desc": "敌人移速 +15%　掉落 +15%",
         "color": Color(0.52, 0.90, 1.00), "enemy_dmg": 1.0, "gold": 1.0,
         "drop": 1.15, "enemy_hp": 1.0, "enemy_speed": 1.15, "energy": 1.0, "chest_epic": false},
-    {"id": "bounty", "name": "悬赏", "desc": "金币 +55%　敌人血量 +15%",
+    {"id": "goldrush", "name": "金潮", "desc": "金币 +55%　敌人血量 +15%",
         "color": Color(1.00, 0.84, 0.42), "enemy_dmg": 1.0, "gold": 1.55,
         "drop": 1.0, "enemy_hp": 1.15, "enemy_speed": 1.0, "energy": 1.0, "chest_epic": false},
     {"id": "famine", "name": "荒芜", "desc": "掉落 -45%　宝箱必出史诗以上",

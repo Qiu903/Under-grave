@@ -22,15 +22,34 @@ const KIND_COLOR := {
 }
 
 
-func setup(p_kind: String, p_radius: float, p_phase: float) -> void:
+func setup(p_kind: String, p_radius: float, p_phase: float, p_state := "") -> void:
     kind = p_kind
     radius = p_radius
     t = p_phase
+    # v22：首领场地要的是“常驻”形态——熔岩池一直烧、导电水面一直带电，
+    # 不靠玩家拿元素弹去改造它
+    if p_state == "fire":
+        burning = 9999.0
+    elif p_state == "charged":
+        charged = 9999.0
     # 用几个偏移圆拼出不规则的水洼轮廓，避免全是正圆
     for i in 6:
         var ang := randf() * TAU
         var d := randf_range(0.18, 0.52) * radius
         blobs.append({"p": Vector2(cos(ang), sin(ang)) * d, "r": radius * randf_range(0.36, 0.60)})
+
+
+## v29：首领进二阶段时，脚下的池子跟着涨一圈——能站的地方更少，
+## 压力从“躲弹幕”转到“脚下没位置”。blobs 是按旧半径撒的，一起缩放过
+func expand(factor: float) -> void:
+    if radius >= 132.0:
+        return
+    var grow: float = clampf(factor, 1.0, 1.25)
+    radius = minf(radius * grow, 132.0)
+    for bl in blobs:
+        bl["p"] = Vector2(bl["p"]) * grow
+        bl["r"] = float(bl["r"]) * grow
+    queue_redraw()
 
 
 ## 被元素改造之后的实际形态
@@ -53,7 +72,10 @@ func _process(delta: float) -> void:
     scan -= delta
     if scan <= 0.0:
         scan = 0.18
-        _scan_bullets()
+        # v23 打磨：常驻形态（首领场地）状态已经定死，不会被子弹改，
+        # 就不必每 0.18s 把全场子弹扫一遍——三首领房弹幕最密，这一遍纯属白跑
+        if burning < 9000.0 and charged < 9000.0:
+            _scan_bullets()
     tick -= delta
     if tick <= 0.0:
         tick = 0.36
@@ -93,6 +115,9 @@ func _tick_zone() -> void:
 func _damage_area(edmg: float, pdmg: float, col: Color) -> void:
     for e in get_tree().get_nodes_in_group("enemy"):
         if not is_instance_valid(e):
+            continue
+        # 首领免疫地形：否则一口熔岩池就能把 boss 自己泡熟，地形压力该落在玩家身上
+        if e.is_in_group("boss"):
             continue
         if e.position.distance_to(global_position) > radius + float(e.get("radius")):
             continue
@@ -184,10 +209,12 @@ func _draw() -> void:
                 Color(1.0, 0.90, 0.55, 0.80 * fire_a))
     if charged > 0.0:
         var ca := clampf(charged / 2.4, 0.0, 1.0)
+        # 常驻导电水面（首领场地）要一眼看出“这片水带电”，光靠一圈细弧不够
+        draw_circle(Vector2.ZERO, radius * 0.94, Color(0.46, 0.86, 1.0, 0.11 * ca))
         draw_arc(Vector2.ZERO, radius * 0.9, 0.0, TAU, 36,
-                Color(0.62, 0.94, 1.0, 0.30 * ca + 0.25 * absf(sin(t * 9.0))), 2.4, true)
-        for i in 3:
+                Color(0.62, 0.94, 1.0, 0.42 * ca + 0.28 * absf(sin(t * 9.0))), 3.0, true)
+        for i in 5:
             var a := randf() * TAU
-            var from := Vector2(cos(a), sin(a)) * radius * randf_range(0.3, 0.6)
-            draw_line(from, from + Vector2(randf_range(-14, 14), randf_range(-14, 14)),
-                    Color(0.85, 0.97, 1.0, 0.55 * ca), 1.6, true)
+            var from := Vector2(cos(a), sin(a)) * radius * randf_range(0.3, 0.62)
+            draw_line(from, from + Vector2(randf_range(-18, 18), randf_range(-18, 18)),
+                    Color(0.88, 0.98, 1.0, 0.72 * ca), 2.0, true)

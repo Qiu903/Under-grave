@@ -40,11 +40,15 @@ var stamina_regen_delay := 0.0
 var speed := 230.0
 var slow_timer := 0.0
 var slow_mult := 1.0
+# v26：同一帧里可能有好几块元素地板同时喊“减速”，只取最慢的那块
+var zone_mult := 1.0
+var zone_frame := -1
 
 # ---- 成长 ----
 var dmg_mult := 1.0
 var rate_mult := 1.0
 var move_mult := 1.0
+var pact_rate := 1.0
 var crit_chance := 0.05
 var crit_mult := 2.0
 var bullet_speed_mult := 1.0
@@ -361,6 +365,7 @@ func _try_fire() -> void:
     if swap_haste > 0.0:
         rate_bonus *= 1.22
     rate_bonus *= 1.0 + 0.06 * float(forge_level)
+    rate_bonus *= pact_rate
     fire_cd = float(weapon["rate"]) / maxf(0.1, rate_mult * rate_bonus)
 
     var crit := randf() < clampf(crit_chance + float(weapon.get("crit_bonus", 0.0)), 0.0, 0.9)
@@ -600,7 +605,14 @@ func apply_slow(dur: float, mult := 0.62) -> void:
 ## v17：踩在元素地板上的移速（每帧续一小段，不打减速环特效）
 func zone_speed(mult: float) -> void:
     slow_timer = maxf(slow_timer, 0.20)
-    slow_mult = mult
+    # v26：冰面叠毒沼这种多块地板重叠，取最限制的那块——原来是“最后调用的那块”，
+    # 从慢地板走进快地板反而提速，像减速被甩掉了。按渲染帧重置累计，跨帧不串味
+    var f := Engine.get_process_frames()
+    if f != zone_frame:
+        zone_frame = f
+        zone_mult = 1.0
+    zone_mult = minf(zone_mult, mult)
+    slow_mult = zone_mult
 
 
 func take_damage(amount: float, from_dir: Vector2 = Vector2.ZERO) -> void:
@@ -616,6 +628,7 @@ func take_damage(amount: float, from_dir: Vector2 = Vector2.ZERO) -> void:
     var dmg: float = amount * (1.0 - armor) * float(game.mod_v("enemy_dmg"))
     var remain := dmg
     game.damage_taken += dmg
+    game.on_player_damaged()
     var had_shield := shield > 0.0
     if shield > 0.0:
         var absorbed := minf(shield, remain)

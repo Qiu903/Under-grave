@@ -18,6 +18,8 @@ var rooms: Dictionary = {}
 var start := Vector2i.ZERO
 var boss_cell := Vector2i.ZERO
 var floor_index := 1
+## v28：主线有几层。由 game 传进来，深层（floor_index 超过它）时首领场地会再加一块
+var base_floors := 3
 
 # v18：隐藏宝库。crack_from 是挂靠房间，crack_dir 是从它出发的方向
 var has_vault := false
@@ -69,6 +71,11 @@ func generate(p_floor: int) -> void:
         if slot >= others.size():
             break
         special[others[slot]] = extra_pool[i]
+        slot += 1
+
+    # v21：契约房。二层起 60% 出 1 间，进门不用打，只看你签不签
+    if p_floor >= 2 and randf() < 0.60 and slot < others.size():
+        special[others[slot]] = "pact"
         slot += 1
 
     for c in cells:
@@ -164,7 +171,7 @@ func _farthest_cell(cells: Array[Vector2i]) -> Vector2i:
 
 
 func _make_room(cell: Vector2i, type: String) -> Dictionary:
-    var safe_types := ["start", "treasure", "shop", "altar", "rest", "trap"]
+    var safe_types := ["start", "treasure", "shop", "altar", "rest", "trap", "pact"]
     var data := {
         "cell": cell,
         "type": type,
@@ -190,9 +197,12 @@ func _make_room(cell: Vector2i, type: String) -> Dictionary:
         var bid := clampi(floor_index, 1, 3)
         data["boss_id"] = bid
         data["boss_info"] = GameData.BOSSES[bid]
+        # v22：首领场地。三个 boss 各一套固定地形，boss 战不再只是躲弹幕
+        data["zones"] = _make_boss_zones(bid)
+        data["arena"] = "熔岩池" if bid == 1 else ("导电水" if bid == 2 else "毒沼四角")
 
     match type:
-        "start", "treasure", "shop", "boss", "altar", "rest", "trap":
+        "start", "treasure", "shop", "boss", "altar", "rest", "trap", "pact":
             pass
         "elite":
             data["spawns"] = _make_elite_spawns()
@@ -249,6 +259,21 @@ func _make_room(cell: Vector2i, type: String) -> Dictionary:
         data["traps"] = _make_trap_room_traps()
         data["barrels"] = _make_containers(data["obstacles"], data["spawns"])
         return data
+    elif type == "pact":
+        # 契约房：不摆地形、不刷怪，正中三块契约石，签哪个都当场能看到代价
+        data["items"] = _make_pact_items()
+
+    # v23 打磨：祭坛房与契约房都是“站着做选择”的房，二层起祭坛必出、契约 60%，
+    # 撞在同一层就是两间纯空房，走过去一路没事干。各在碑脚下摆 2 个罐子，
+    # 路过能顺手砸出点金币，空房至少不空手
+    if type == "altar" or type == "pact":
+        var ac: Vector2 = GameConfig.ROOM_RECT.get_center()
+        data["barrels"] = [
+            {"pos": ac + Vector2(-306, 168),
+                    "kind": str(CONTAINER_POOL[randi() % CONTAINER_POOL.size()])},
+            {"pos": ac + Vector2(306, 168),
+                    "kind": str(CONTAINER_POOL[randi() % CONTAINER_POOL.size()])},
+        ]
 
     # 刷怪点必须在房间里、离门口和障碍物都留出余量，否则怪会卡进石头里
     for s in data["spawns"]:
@@ -373,6 +398,46 @@ func _make_zones(obstacles: Array) -> Array:
             })
             break
     return out
+
+
+## v22：首领场地。固定布置、不随机——每个 boss 的地形看一次就该记住
+## 巨像怕你贴脸，就给下半场铺熔岩；双子靠电，就摆两片导电水；深渊要清场，就四角毒沼收窄走位
+func _make_boss_zones(bid: int) -> Array:
+    var base: Array = _boss_zones_base(bid)
+    # v28：无尽深层（第 4 层起）同一套场地再加一块对称位，
+    # 否则同一只首领反复打，连脚下的池子都在同一个地方
+    if floor_index > base_floors and not base.is_empty():
+        var proto: Dictionary = base[0]
+        var extra: Dictionary = proto.duplicate(true)
+        extra["pos"] = GameConfig.ROOM_RECT.get_center() + Vector2(0, -158)
+        extra["radius"] = 88.0
+        extra["phase"] = float(proto.get("phase", 1.0)) + 3.1
+        base.append(extra)
+    return base
+
+
+func _boss_zones_base(bid: int) -> Array:
+    var c: Vector2 = GameConfig.ROOM_RECT.get_center()
+    match bid:
+        1:
+            return [
+                {"kind": "oil", "pos": c + Vector2(0, 158), "radius": 106.0,
+                 "phase": 1.2, "state": "fire"},
+            ]
+        2:
+            return [
+                {"kind": "water", "pos": c + Vector2(-192, -118), "radius": 92.0,
+                 "phase": 2.4, "state": "charged"},
+                {"kind": "water", "pos": c + Vector2(192, 128), "radius": 92.0,
+                 "phase": 4.1, "state": "charged"},
+            ]
+        _:
+            return [
+                {"kind": "bog", "pos": c + Vector2(-188, -116), "radius": 84.0, "phase": 0.6},
+                {"kind": "bog", "pos": c + Vector2(188, -116), "radius": 84.0, "phase": 2.2},
+                {"kind": "bog", "pos": c + Vector2(-188, 126), "radius": 84.0, "phase": 3.8},
+                {"kind": "bog", "pos": c + Vector2(188, 126), "radius": 84.0, "phase": 5.4},
+            ]
 
 
 func _spawn_pos(obstacles: Array) -> Vector2:
@@ -525,6 +590,21 @@ func _make_altar_items() -> Array:
             "price": 90, "taken": false,
         },
     ]
+
+
+## v21：三块契约石一字排开。都不收金币，代价写在文案里
+func _make_pact_items() -> Array:
+    var c: Vector2 = GameConfig.ROOM_RECT.get_center()
+    var out: Array = []
+    for i in GameData.PACTS.size():
+        var pa: Dictionary = GameData.PACTS[i]
+        out.append({
+            "kind": str(pa["kind"]),
+            "pos": c + Vector2(-190.0 + 190.0 * float(i), 20.0),
+            "price": 0,
+            "taken": false,
+        })
+    return out
 
 
 func _make_shop_items() -> Array:

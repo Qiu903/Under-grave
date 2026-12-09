@@ -26,7 +26,8 @@ func _process(_delta: float) -> void:
 
 
 func _is_special(t: String) -> bool:
-    return t in ["boss", "treasure", "shop", "altar", "elite", "challenge", "trap", "rest"]
+    # v23 打磨：v21 的契约房漏在这张表外，导航图上跟普通房长得一样，走两遍都记不住它在哪
+    return t in ["boss", "treasure", "shop", "altar", "elite", "challenge", "trap", "rest", "pact"]
 
 
 func _draw() -> void:
